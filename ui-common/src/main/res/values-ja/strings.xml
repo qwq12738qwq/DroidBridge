@@ -181,6 +181,10 @@
     <string name="mcp_chatgpt_connection">ChatGPT 公式トンネル</string>
     <string name="mcp_enable">有効にする</string>
     <string name="mcp_endpoint">エンドポイント</string>
+    <string name="mcp_endpoint_edit_title">ローカル MCP エンドポイントを編集</string>
+    <string name="mcp_endpoint_open_confirm_title">ローカル MCP をこのネットワークに公開しますか？</string>
+    <string name="mcp_endpoint_open_confirm_body">非 loopback エンドポイントを保存し、そのネットワークでリスナーを到達可能にします。この公開を受け入れる場合のみ続行してください。</string>
+    <string name="mcp_setup_prompt_template_direct">DroidBridge（Android スマートフォン上の MCP サーバー）に自分自身を接続してください。\n\nサーバー名: droidbridge\nURL: %1$s（Streamable HTTP）\nヘッダー: Authorization: Bearer %3$s\n\nポート: %2$s。これはスマートフォンの直接ネットワークアドレスです。このエンドポイントに対して adb forward は実行しないでください。\n\n1. あなたを実行しているコンピューターまたはデバイスが、このネットワークアドレスでスマートフォンに直接到達できることを確認してください。到達できない場合は、ネットワーク接続の問題を説明して停止してください。\n2. 使用している MCP クライアントの現在のドキュメントまたは `mcp add --help` に従い、この URL とヘッダーを使うリモート HTTP サーバーとして自分自身を設定します。OAuth は使用しません。リモートサーバーに対してクライアントが OAuth を試みる場合は、このサーバーではオフにしてください。\n3. droidbridge の `context` ツールを {\"action\": \"status\", \"input\": {}} で呼び出し、準備状況を報告してください。新しいサーバーにエージェントの再起動が必要な場合は、私を再起動するよう伝え、再起動後にもう一度呼び出してください。\n\nこのトークンは私のスマートフォンにアクセスできます。この MCP 設定にのみ保存し、返信で繰り返さないでください。</string>
     <string name="mcp_protocol_version">プロトコルバージョン</string>
     <string name="mcp_runtime_state">Runtime の状態</string>
     <string name="mcp_setup_prompt">エージェントに接続を任せる</string>

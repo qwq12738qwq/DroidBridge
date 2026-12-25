@@ -1,5 +1,7 @@
 <h1 align="center">DroidBridge</h1>
 
+> **Fork notice:** This project is based on [DroidBridge](https://github.com/zephyr7030/DroidBridge). The upstream original code remains under Apache License 2.0; see [LICENSE-UPSTREAM](LICENSE-UPSTREAM). The additions and modifications made by this fork are published under LicenseRef-Apache-2.0-NC (No-Claude); see [LICENSE](LICENSE).
+
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
@@ -15,7 +17,8 @@
   <a href="https://github.com/zephyr7030/DroidBridge/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/zephyr7030/DroidBridge"></a>
   <a href="https://github.com/zephyr7030/DroidBridge/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/zephyr7030/DroidBridge/total?label=downloads"></a>
   <img alt="Android 13–17" src="https://img.shields.io/badge/Android-13%E2%80%9317-3DDC84">
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0-NC" src="https://img.shields.io/badge/license-Apache--2.0--NC-blue"></a>
+  <a href="LICENSE-UPSTREAM"><img alt="Upstream license: Apache-2.0" src="https://img.shields.io/badge/upstream-Apache--2.0-blue"></a>
   <a href="https://t.me/anDroidBridge"><img alt="Telegram group" src="https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white"></a>
 </p>
 
@@ -184,6 +187,8 @@ The address is `http://127.0.0.1:8765/mcp` (root edition: `8766`), with the head
 ```bash
 adb forward tcp:8765 tcp:8765
 ```
+
+The default Local MCP endpoint is loopback. It can be edited in the app; a non-loopback LAN endpoint is a direct network address and is used without `adb forward`. The Tailscale, Cloudflare and OAuth remote-access path remains a separate public-origin flow.
 
 Claude Code:
 

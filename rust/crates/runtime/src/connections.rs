@@ -6,14 +6,16 @@
 use crate::{
     ActivityLog, CloudflaredCommand, McpFacade, McpHost, McpListener, RemoteAccessManager,
     RemoteStore, RemoteTransport, StopChoice, StopControls, TunnelKeySeal,
-    connection_settings::{ConnectionSettings, TunnelSettings, valid_api_key, valid_tunnel_id},
+    connection_settings::{
+        ConnectionSettings, TunnelSettings, is_loopback_mcp_host, parse_mcp_endpoint,
+        valid_api_key, valid_tunnel_id,
+    },
     tunnel::{TunnelClient, TunnelDiagnostics, TunnelRuntime, validate_tunnel_credentials},
 };
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
-};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 const LISTENER_FAILED: &str = "MCP_LISTENER_FAILED";
 const RUNTIME_UNAVAILABLE: &str = "RUNTIME_UNAVAILABLE";
@@ -74,7 +76,7 @@ struct State<H> {
     product_version: String,
     service: [Service<H>; 3],
     network: DefaultNetwork,
-    listener: Option<(McpListener, Option<String>)>,
+    listener: Option<(McpListener, Option<String>, SocketAddr)>,
     tunnel: Option<(TunnelRuntime, TunnelSettings)>,
     tunnel_failure: Option<&'static str>,
     /// Counts the credentials committed or cleared, so an answer about earlier ones is known.
@@ -221,6 +223,10 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
             "mcp_set_enabled" => {
                 flag("enabled").map(|enabled| self.state().mcp_set_enabled(enabled))
             }
+            "mcp_configure" => text("endpoint").map(|endpoint| {
+                let acknowledged = flag("acknowledged").unwrap_or(false);
+                self.state().mcp_configure(endpoint, acknowledged)
+            }),
             "mcp_rotate_token" => Some(self.state().mcp_rotate()),
             "mcp_reveal_token" => Some(self.state().mcp_reveal()),
             "tunnel_settings" => Some(self.state().tunnel_settings()),
@@ -377,8 +383,9 @@ impl<H: McpHost + Clone + 'static> State<H> {
         self.remote.reconcile();
         self.reconcile_listener();
         let shared: Weak<Mutex<Self>> = Arc::downgrade(shared);
+        let mcp_port = self.mcp_bind().1;
         self.remote.reconcile_transport(
-            self.port,
+            mcp_port,
             // Runs on the helper's own thread, which never holds this lock.
             Arc::new(move || {
                 if let Some(shared) = shared.upgrade() {
@@ -435,10 +442,62 @@ impl<H: McpHost + Clone + 'static> State<H> {
         }
     }
 
+    fn mcp_bind(&self) -> (String, u16) {
+        let fallback = ("127.0.0.1".to_owned(), self.port);
+        let Ok(settings) = self.settings.mcp() else {
+            return fallback;
+        };
+        let host = settings
+            .bind_host
+            .unwrap_or_else(|| "127.0.0.1".to_owned());
+        let port = settings.bind_port.unwrap_or(self.port);
+        if parse_mcp_endpoint(&format!("http://{host}:{port}/mcp")).is_ok() {
+            (host, port)
+        } else {
+            fallback
+        }
+    }
+
+    fn mcp_endpoint(&self) -> String {
+        let (host, port) = self.mcp_bind();
+        format!("http://{host}:{port}/mcp")
+    }
+
+    fn mcp_listen_addr(&self) -> SocketAddr {
+        let (host, port) = self.mcp_bind();
+        let ip = if is_loopback_mcp_host(&host) {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
+        SocketAddr::from((ip, port))
+    }
+
+    fn mcp_configure(&mut self, endpoint: &str, acknowledged: bool) -> Value {
+        let (host, port) = match parse_mcp_endpoint(endpoint) {
+            Ok(value) => value,
+            Err(code) => return failure(code),
+        };
+        if !is_loopback_mcp_host(&host) && !acknowledged {
+            return failure("OPEN_ACK_REQUIRED");
+        }
+        let Ok(mut settings) = self.settings.mcp() else {
+            return failure("IO_ERROR");
+        };
+        settings.bind_host = Some(host);
+        settings.bind_port = Some(port);
+        if self.settings.commit_mcp(&settings).is_err() {
+            return failure("IO_ERROR");
+        }
+        self.switch(AgentConnection::Local, true);
+        self.reconcile_listener();
+        self.mcp_status(settings.enabled)
+    }
+
     fn local_running(&self) -> bool {
         self.listener
             .as_ref()
-            .is_some_and(|(listener, _)| listener.local_state() == "running")
+            .is_some_and(|(listener, _, _)| listener.local_state() == "running")
     }
 
     fn mcp_status(&self, enabled: bool) -> Value {
@@ -459,7 +518,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             "schema_version": 1,
             "enabled": enabled,
             "listener": state,
-            "endpoint": format!("http://127.0.0.1:{}/mcp", self.port),
+            "endpoint": self.mcp_endpoint(),
             "protocol_version": crate::MCP_PROTOCOL_VERSION,
         });
         if let Some(reason) = reason {
@@ -469,7 +528,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             && let Some(call) = self
                 .listener
                 .as_ref()
-                .and_then(|(listener, _)| listener.last_local_call_ms())
+                .and_then(|(listener, _, _)| listener.last_local_call_ms())
         {
             status["last_call_epoch_ms"] = Value::from(call);
         }
@@ -593,6 +652,14 @@ impl<H: McpHost + Clone + 'static> State<H> {
         let remote_host = self
             .host(AgentConnection::Remote)
             .filter(|_| self.remote.is_enabled());
+        let local_enabled = token.is_some();
+        let desired = if local_enabled {
+            self.mcp_listen_addr()
+        } else {
+            let (_, port) = self.mcp_bind();
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+        };
+        let allow_non_loopback = local_enabled && !desired.ip().is_loopback();
         let remote = self
             .remote
             .active_server()
@@ -604,22 +671,32 @@ impl<H: McpHost + Clone + 'static> State<H> {
             self.stop_listener();
             return;
         };
-        if let Some((listener, current)) = &mut self.listener {
-            if listener
-                .set_token(token.clone())
-                .and_then(|()| listener.set_remote(remote.clone()))
-                .is_ok()
-            {
-                *current = token;
-                return;
+        let reused = self.listener.as_mut().is_some_and(|(listener, current, addr)| {
+            if *addr != desired {
+                return false;
             }
-            // A listener still holding a replaced token or remote config must not keep serving.
-            self.stop_listener();
+            let updated = listener
+                .set_token(token.clone())
+                .and_then(|()| listener.set_remote(remote.clone()));
+            if updated.is_ok() {
+                *current = token.clone();
+                true
+            } else {
+                false
+            }
+        });
+        if reused {
             return;
         }
+        // Close a stale, replaced or failed listener before binding the desired socket.
+        self.stop_listener();
         let started = McpFacade::new(host, self.product_version.clone())
-            .map(|facade| facade.with_activity(Arc::clone(&self.activity)))
-            .and_then(|facade| McpListener::start(self.port, token.clone(), facade))
+            .map(|facade| {
+                facade
+                    .with_activity(Arc::clone(&self.activity))
+                    .with_local_open(allow_non_loopback)
+            })
+            .and_then(|facade| McpListener::start(desired, token.clone(), facade))
             .and_then(|listener| match listener.set_remote(remote) {
                 Ok(()) => Ok(listener),
                 Err(error) => {
@@ -627,12 +704,12 @@ impl<H: McpHost + Clone + 'static> State<H> {
                     Err(error)
                 }
             });
-        self.listener = started.ok().map(|listener| (listener, token));
+        self.listener = started.ok().map(|listener| (listener, token, desired));
     }
 
     fn remote_settings(&self) -> Value {
-        self.remote
-            .settings_json(self.listener.is_some(), self.port)
+        let port = self.mcp_bind().1;
+        self.remote.settings_json(self.listener.is_some(), port)
     }
 
     /// Commits the transport and what it needs; a first configuration turns remote access on.
@@ -659,11 +736,12 @@ impl<H: McpHost + Clone + 'static> State<H> {
 
     /// Issues an ephemeral 6-digit pairing code on the running OAuthServer in place.
     fn remote_pair(&mut self) -> Value {
+        let port = self.mcp_bind().1;
         match self.remote.start_pairing() {
             Ok((settings, session)) => self.remote.pairing_reply_json(
                 settings,
                 self.listener.is_some(),
-                self.port,
+                port,
                 &session,
             ),
             Err(code) => failure(code),
@@ -763,7 +841,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
 
 impl<H> State<H> {
     fn stop_listener(&mut self) {
-        if let Some((listener, _)) = self.listener.take() {
+        if let Some((listener, _, _)) = self.listener.take() {
             listener.stop();
         }
     }

@@ -21,6 +21,13 @@ object McpSetupPrompt {
         if (token.isEmpty()) return null
         return String.format(java.util.Locale.ROOT, template, endpoint, port.toString(), token)
     }
+
+    /** Loopback endpoints keep the adb-forward setup prompt; LAN endpoints connect directly. */
+    fun isLoopbackEndpoint(endpoint: String): Boolean =
+        runCatching {
+            val host = java.net.URI(endpoint).host.orEmpty()
+            host == "127.0.0.1" || host.equals("localhost", ignoreCase = true)
+        }.getOrDefault(true)
 }
 
 enum class McpListenerState { Stopped, Running, Failed }

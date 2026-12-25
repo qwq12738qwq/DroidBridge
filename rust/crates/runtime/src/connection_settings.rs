@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use contract::ErrorCode;
 use domain::DomainError;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::PathBuf, sync::Arc};
+use std::{fs, io, net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 const MCP_FILE: &str = "mcp.json";
 const TUNNEL_FILE: &str = "tunnel.json";
@@ -37,6 +37,78 @@ pub(crate) struct McpSettings {
     schema_version: u32,
     pub(crate) enabled: bool,
     pub(crate) token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bind_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bind_port: Option<u16>,
+}
+
+pub(crate) fn is_loopback_mcp_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
+/// Parses the user-editable Local MCP endpoint. The path is fixed to `/mcp`; only cleartext
+/// local/LAN HTTP endpoints are accepted here.
+pub(crate) fn parse_mcp_endpoint(input: &str) -> Result<(String, u16), &'static str> {
+    let Some(rest) = input.strip_prefix("http://") else {
+        return Err("INVALID_SCHEME");
+    };
+    let (authority, tail) = match rest.find(|c| c == '/' || c == '?' || c == '#') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.starts_with('[') {
+        return Err("INVALID_ENDPOINT");
+    }
+    let Some((host, port_text)) = authority.rsplit_once(':') else {
+        return Err("INVALID_PORT");
+    };
+    if host.is_empty() || port_text.is_empty() || !port_text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("INVALID_ENDPOINT");
+    }
+    let port = port_text.parse::<u16>().map_err(|_| "INVALID_PORT")?;
+    if port == 0 {
+        return Err("INVALID_PORT");
+    }
+    if !is_loopback_mcp_host(host) && host.parse::<Ipv4Addr>().is_err() {
+        return Err("INVALID_HOST");
+    }
+    if tail != "/mcp" {
+        return Err("INVALID_PATH");
+    }
+    Ok((host.to_owned(), port))
+}
+
+#[cfg(test)]
+mod mcp_endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_default_localhost_and_lan_ipv4_endpoints() {
+        assert_eq!(
+            parse_mcp_endpoint("http://127.0.0.1:8765/mcp").unwrap(),
+            ("127.0.0.1".to_owned(), 8765)
+        );
+        assert_eq!(
+            parse_mcp_endpoint("http://localhost:8766/mcp").unwrap(),
+            ("localhost".to_owned(), 8766)
+        );
+        assert_eq!(
+            parse_mcp_endpoint("http://192.168.1.10:8765/mcp").unwrap(),
+            ("192.168.1.10".to_owned(), 8765)
+        );
+        assert!(is_loopback_mcp_host("LOCALHOST"));
+        assert!(!is_loopback_mcp_host("192.168.1.10"));
+    }
+
+    #[test]
+    fn rejects_non_http_dns_missing_port_zero_port_and_wrong_path() {
+        assert!(parse_mcp_endpoint("https://127.0.0.1:8765/mcp").is_err());
+        assert!(parse_mcp_endpoint("http://example.com:8765/mcp").is_err());
+        assert!(parse_mcp_endpoint("http://127.0.0.1/mcp").is_err());
+        assert!(parse_mcp_endpoint("http://127.0.0.1:0/mcp").is_err());
+        assert!(parse_mcp_endpoint("http://127.0.0.1:8765/").is_err());
+    }
 }
 
 /// Holds either the API key or its sealed form.
@@ -114,6 +186,8 @@ impl ConnectionSettings {
                     schema_version: SCHEMA_VERSION,
                     enabled: false,
                     token: crate::random_token(),
+                    bind_host: None,
+                    bind_port: None,
                 };
                 self.commit_mcp(&settings)?;
                 Ok(settings)

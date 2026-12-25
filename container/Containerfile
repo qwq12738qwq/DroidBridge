@@ -1,0 +1,70 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865 \
+    ANDROID_NDK_ROOT=/opt/android-sdk/ndk/29.0.14206865 \
+    CARGO_HOME=/usr/local/cargo \
+    RUSTUP_HOME=/usr/local/rustup \
+    GRADLE_USER_HOME=/root/.gradle \
+    GO_VERSION=1.27.5 \
+    RUST_VERSION=1.98.0 \
+    CARGO_NDK_VERSION=4.1.2 \
+    RUSTUP_MAX_RETRIES=10 \
+    CARGO_NET_RETRY=10 \
+    PATH=/usr/local/cargo/bin:/usr/local/go/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        unzip \
+        zip \
+        git \
+        xz-utils \
+        tar \
+        build-essential \
+        pkg-config \
+        file \
+        flex \
+        bison \
+        python3 \
+        openjdk-17-jdk-headless \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /opt/android-sdk/cmdline-tools \
+    && curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip \
+    && unzip -q /tmp/cmdline-tools.zip -d /opt/android-sdk/cmdline-tools \
+    && mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest \
+    && rm /tmp/cmdline-tools.zip \
+    && yes | sdkmanager --licenses >/dev/null \
+    && sdkmanager --install \
+        "platforms;android-33" \
+        "platforms;android-34" \
+        "platforms;android-35" \
+        "platforms;android-36" \
+        "platforms;android-37.0" \
+        "build-tools;36.0.0" \
+        "ndk;29.0.14206865" \
+        "cmake;3.31.6" >/dev/null
+
+RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tgz \
+    && rm -rf /usr/local/go \
+    && tar -C /usr/local -xzf /tmp/go.tgz \
+    && rm /tmp/go.tgz
+
+RUN curl --proto '=https' --tlsv1.2 -fsSL --retry 8 --retry-all-errors --retry-delay 3 \
+        https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --default-toolchain "${RUST_VERSION}" --profile minimal \
+    && rm /tmp/rustup-init.sh \
+    && rustup target add aarch64-linux-android x86_64-linux-android \
+    && for attempt in 1 2 3; do \
+        cargo install --locked cargo-ndk --version "${CARGO_NDK_VERSION}" && break; \
+        [ "$attempt" = "3" ] && exit 1; \
+        sleep 5; \
+    done \
+    && chmod -R a+rx /usr/local/cargo /usr/local/rustup
+
+WORKDIR /workspace
+CMD ["/bin/bash"]

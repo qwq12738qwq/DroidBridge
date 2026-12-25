@@ -28,6 +28,12 @@ interface RuntimeConnection {
     /** Returns only after the listener is live or has failed (S-MCP-004). */
     suspend fun setMcpEnabled(enabled: Boolean): String = connections("mcp_set_enabled", fields("enabled" to enabled))
 
+    suspend fun configureMcpEndpoint(endpoint: String, acknowledged: Boolean): String =
+        connections(
+            "mcp_configure",
+            fields("endpoint" to endpoint, "acknowledged" to acknowledged),
+        )
+
     suspend fun rotateMcpToken(): String = connections("mcp_rotate_token")
 
     suspend fun revealMcpToken(): String = connections("mcp_reveal_token")

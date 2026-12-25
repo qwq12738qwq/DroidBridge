@@ -182,6 +182,10 @@
     <string name="mcp_chatgpt_connection">ChatGPT official tunnel</string>
     <string name="mcp_enable">Enable</string>
     <string name="mcp_endpoint">Endpoint</string>
+    <string name="mcp_endpoint_edit_title">Edit Local MCP endpoint</string>
+    <string name="mcp_endpoint_open_confirm_title">Open Local MCP to this network?</string>
+    <string name="mcp_endpoint_open_confirm_body">This saves a non-loopback endpoint and makes the listener reachable on that network. Continue only if you accept that exposure.</string>
+    <string name="mcp_setup_prompt_template_direct">Connect yourself to DroidBridge, the MCP server on my Android phone.\n\nServer name: droidbridge\nURL: %1$s (Streamable HTTP)\nHeader: Authorization: Bearer %3$s\n\nPort: %2$s. This is a direct network address for the phone; do not run adb forward for this endpoint.\n\n1. Confirm the computer or device running you can reach the phone directly at this network address. If it cannot, stop and tell me about the network connectivity problem.\n2. Add the server to your own MCP client configuration as a remote HTTP server with this URL and header, the way that client documentation or its `mcp add --help` describes. It uses no OAuth; if the client tries OAuth for remote servers, turn that off for this server.\n3. Call the droidbridge tool `context` with {\"action\": \"status\", \"input\": {}} and tell me the readiness it reports. If the new server needs an agent restart, tell me to restart you, and make that call once I have.\n\nThe token gives access to my phone: keep it only in this MCP configuration and do not repeat it back to me.</string>
     <string name="mcp_protocol_version">Protocol version</string>
     <string name="mcp_runtime_state">Runtime state</string>
     <string name="mcp_setup_prompt">Let your agent connect itself</string>

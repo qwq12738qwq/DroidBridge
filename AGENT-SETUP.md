@@ -11,6 +11,10 @@ Claude Code, opencode or any other MCP client). The prompt contains the token, s
 
 手动使用时，把 `<PORT>` 换成 `8765`（卓爱桥）或 `8766`（Root 版），把 `<TOKEN>` 换成同一页面里的访问令牌，再粘贴给你的智能体。提示词里包含令牌，请像保管令牌一样保管它。
 
+下面的模板用于默认 loopback 端点和 `adb forward`。如果 App 里的 Local MCP 端点已被改成 LAN 直连地址，使用 App 复制出的直连提示词即可；该地址不需要 `adb forward`。远程访问/Tailscale/OAuth 是另一条公网 origin 链路，不使用本地静态令牌。
+
+The templates below cover the default loopback endpoint with `adb forward`. If the in-app Local MCP endpoint was changed to a direct LAN address, use the direct prompt copied from the app; that endpoint does not use `adb forward`. Remote access, Tailscale and OAuth remain a separate public-origin flow and do not accept the local static token.
+
 ## English
 
 ```text
