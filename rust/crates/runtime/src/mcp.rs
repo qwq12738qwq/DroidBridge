@@ -1985,7 +1985,7 @@ fn single_header<'a>(request: &'a McpRequest, name: &str) -> Option<&'a str> {
     }
 }
 
-fn host_name<'a>(request: &'a McpRequest) -> Option<&'a str> {
+fn host_name(request: &McpRequest) -> Option<&str> {
     let host = single_header(request, "host")?;
     match host.rsplit_once(':') {
         Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {

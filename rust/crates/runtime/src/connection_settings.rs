@@ -53,7 +53,7 @@ pub(crate) fn parse_mcp_endpoint(input: &str) -> Result<(String, u16), &'static 
     let Some(rest) = input.strip_prefix("http://") else {
         return Err("INVALID_SCHEME");
     };
-    let (authority, tail) = match rest.find(|c| c == '/' || c == '?' || c == '#') {
+    let (authority, tail) = match rest.find(['/', '?', '#']) {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
     };
