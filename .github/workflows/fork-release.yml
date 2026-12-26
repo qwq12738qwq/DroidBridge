@@ -112,25 +112,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          notes_file="release-notes.md"
-          cat > "$notes_file" <<EOF
-          DroidBridge fork build $TAG
-
-          Built from $GITHUB_SHA on GitHub Actions.
-
-          Assets:
-          - standalone ARM64-v8a and x86_64 debug APKs
-          - root-frontend debug APK; it is also bundled inside the Magisk module
-          - debug Magisk module ZIP, module id droidbridge_debug
-          - SHA256SUMS.txt
-
-          This is a fork-specific, self-built debug package set. It is not the upstream signed update channel; this workflow does not publish release.json signatures or magisk/update.json.
-          EOF
-
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes ""
           else
             prerelease_args=()
             if [ "$PRERELEASE" = "true" ]; then
@@ -140,8 +126,7 @@ jobs:
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "DroidBridge fork $TAG" \
-              --notes-file "$notes_file" \
+              --notes "" \
               "${prerelease_args[@]}" \
               release-assets/*
           fi
