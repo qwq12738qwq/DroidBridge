@@ -2,6 +2,7 @@ package com.droidbridge.standalone.execution.android
 
 import android.os.ParcelFileDescriptor
 import com.droidbridge.secondscreen.MainScreenNotice
+import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.standalone.runtimehost.VolumeStop
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,9 @@ internal object NativeAndroidExecutionDispatcher {
 
     @Volatile
     private var mainScreenNotice: MainScreenNotice? = null
+
+    @Volatile
+    private var mainScreenWindows: MainScreenWindows? = null
 
     @Volatile
     private var volumeStop: VolumeStop? = null
@@ -53,8 +57,9 @@ internal object NativeAndroidExecutionDispatcher {
         taskActivitySink?.invoke(activeTasks)
     }
 
-    fun installMainScreenStop(notice: MainScreenNotice, volume: VolumeStop) {
+    fun installMainScreen(notice: MainScreenNotice, windows: MainScreenWindows, volume: VolumeStop) {
         mainScreenNotice = notice
+        mainScreenWindows = windows
         volumeStop = volume
     }
 
@@ -72,7 +77,7 @@ internal object NativeAndroidExecutionDispatcher {
 
     @JvmStatic
     fun stepAside(aside: Boolean) {
-        mainScreenNotice?.let { runBlocking { it.stepAside(aside) } }
+        mainScreenWindows?.let { runBlocking { it.stepAside(aside) } }
     }
 
     @JvmStatic
@@ -126,36 +131,6 @@ internal object NativeAndroidExecutionDispatcher {
         } finally {
             runCatching { descriptor.close() }
         }
-    }
-
-    /**
-     * Runs one companion-issued primitive. A canonical companion call carries no
-     * capability key, so the primitive and its generation select the executor.
-     */
-    fun executePrimitive(
-        primitive: AndroidPrimitive,
-        generation: Long,
-        payload: ByteArray,
-        executionId: String,
-        runtimeEpoch: String,
-        hostGeneration: Long,
-        runtimeInstanceId: String,
-        descriptors: List<RoleDescriptor> = emptyList(),
-    ): AndroidExecutionResult {
-        val executor = registry.get()?.executor(primitive, generation)
-            ?: return AndroidExecutionResult(byteArrayOf(), errorCode = "CAPABILITY_UNAVAILABLE")
-        return dispatch(
-            executor,
-            AndroidExecutionRequest(
-                primitive = primitive,
-                payload = payload,
-                executionId = executionId,
-                runtimeEpoch = runtimeEpoch,
-                hostGeneration = hostGeneration,
-                runtimeInstanceId = runtimeInstanceId,
-                descriptors = descriptors,
-            ),
-        )
     }
 
     private fun executeInternal(

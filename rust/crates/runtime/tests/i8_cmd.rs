@@ -23,8 +23,8 @@ use runtime::{
     CommandProcessSettlement, ExecutionCancelOutcome, ExecutionCompletion, ExecutionFailure,
     ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord, LocalExecutionClaim,
     LocalExecutionClaims, NativeCommandExecutionSurface, ProviderToken, RESERVE_FLOOR_BYTES,
-    RecoveryProof, RuntimeCore, SynchronousAdmission, TaskAdmission, command_executor_request,
-    command_settlement_bound_bytes,
+    RecoveryProof, RuntimeCore, SETTLEMENT_BOUND_BYTES, SynchronousAdmission, TaskAdmission,
+    command_executor_request,
     fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
     validate_command_input, validate_command_process_request,
 };
@@ -990,7 +990,7 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
             cause == CommandProcessCause::Exited
         );
     }
-    assert_eq!(command_settlement_bound_bytes(), 262_144);
+    assert_eq!(SETTLEMENT_BOUND_BYTES, 262_144);
     assert_eq!(RESERVE_FLOOR_BYTES, 16_384);
     let exact_process_request = CommandProcessRequest {
         run_as: RunAs::Shell,
@@ -1225,4 +1225,38 @@ fn i8_cmd_published_input_limits_are_the_enforced_ones() {
         "at most {} bytes",
         runtime::COMMAND_MAX_STDIN_BYTES
     )));
+}
+
+/// The limit on collected output counts bytes and can cut the last character.
+#[tokio::test]
+async fn i8_cmd_output_cut_inside_a_character_is_still_text() {
+    let facts = magisk_facts(MAGISK_INSTANCE);
+    let port = ScriptedPort::new();
+    let whole = "\u{4f60}\u{597d}";
+    port.script(
+        native_identity(facts),
+        Ok(CommandProcessSettlement {
+            outcome: CommandProcessOutcome {
+                cause: CommandProcessCause::Exited,
+                exit_code: Some(0),
+                stdout: whole.as_bytes()[..5].to_vec(),
+                stdout_truncated: true,
+                stderr: Vec::new(),
+                stderr_truncated: false,
+            },
+            cleanup_verified: true,
+        }),
+    );
+    let runner = NativeCommandExecutionSurface::new(
+        FakeArtifacts::default(),
+        capabilities_of(facts),
+        identities_of(facts),
+        port,
+    );
+    let call = run_call(native_identity(facts), false);
+    let completion = start(&runner, admitted(facts, &call, 41)).await.unwrap();
+    let result = public_result(&completion);
+    assert_eq!(result["stdout"], "\u{4f60}");
+    assert_eq!(result["stdout_truncated"], true);
+    assert!(result.get("stdout_ref").is_none());
 }

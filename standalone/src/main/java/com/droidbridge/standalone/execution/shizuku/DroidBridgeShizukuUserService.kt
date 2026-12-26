@@ -67,7 +67,8 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
         TimeUnit.SECONDS,
         SynchronousQueue(),
     )
-    private val deadlines = Executors.newSingleThreadScheduledExecutor()
+    /** Two: ending an idle second screen waits for the step under way there, and a deadline must not. */
+    private val deadlines = Executors.newScheduledThreadPool(2)
     private val fsExecutor = ThreadPoolExecutor(
         4,
         4,
@@ -438,8 +439,8 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
                 synchronized(this) { secondScreenWatched = false }
                 if (runCatching { secondScreen.reclaimIdle() }.getOrDefault(true)) watchSecondScreen()
             },
-            1,
-            TimeUnit.MINUTES,
+            15,
+            TimeUnit.SECONDS,
         )
     }
 

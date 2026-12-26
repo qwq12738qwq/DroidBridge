@@ -19,7 +19,6 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.net.Uri
 import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -76,6 +75,7 @@ import com.droidbridge.ui.R
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.product.mcp.CloudflareSetup
+import com.droidbridge.ui.product.mcp.REMOTE_ROUTE_MISMATCH
 import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_CLOUDFLARE
 import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_EXTERNAL
 import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_FAILED
@@ -229,9 +229,9 @@ fun RemoteAccessRoute(
     val loginLinkCopiedText = stringResource(R.string.remote_login_copied)
     val enableLinkCopiedText = stringResource(R.string.remote_enable_link_copied)
 
-    // Clear the shown one-time pairing code as soon as the server consumes or invalidates it.
+    // Clear the shown one-time pairing code as soon as the server consumes, invalidates or replaces it.
     LaunchedEffect(settings?.pairingExpiresMillis, settings?.state) {
-        if (activePairingCode != null && (settings?.state != "running" || settings.pairingExpiresMillis == null)) {
+        if (activePairingCode != null && (settings?.serving != true || settings.pairingExpiresMillis != activePairingExpiresMs)) {
             activePairingCode = null
             activePairingExpiresMs = null
             pairingRemainingSec = 0L
@@ -271,7 +271,8 @@ fun RemoteAccessRoute(
 
     // An approved agent came over a route, though not always this tunnel's, so the step stays there.
     val agentApproved = !settings?.clients.isNullOrEmpty()
-    var routeExpanded by rememberSaveable(agentApproved) { mutableStateOf(!agentApproved) }
+    val routeMismatch = settings?.state == REMOTE_ROUTE_MISMATCH
+    var routeExpanded by rememberSaveable(agentApproved, routeMismatch) { mutableStateOf(!agentApproved || routeMismatch) }
 
     KeepCurrent { viewModel.poll() }
     val lastCall = settings?.clients?.mapNotNull(RemoteClient::lastUsedMillis)?.maxOrNull()
@@ -301,6 +302,14 @@ fun RemoteAccessRoute(
                         supportingContent = {
                             Column {
                                 Text(stringResource(if (state.unread) R.string.state_error else remoteStateLabel(settings)))
+                                if (!state.unread && routeMismatch) {
+                                    Text(
+                                        stringResource(R.string.remote_route_target, settings.tunnelTarget.orEmpty()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.testTag("remote:route_target"),
+                                    )
+                                }
                                 if (!state.unread && settings.state == "failed" && !settings.tsnetDetail.isNullOrBlank()) {
                                     Text(
                                         settings.tsnetDetail,
@@ -631,11 +640,7 @@ fun RemoteAccessRoute(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                                            }
-                                        },
+                                        onClick = { context.openWebPage(authUrl) },
                                         modifier = Modifier.testTag("remote:tailscale_login"),
                                     ) { Text(stringResource(R.string.remote_tailscale_login_button)) }
                                     OutlinedButton(
@@ -681,13 +686,7 @@ fun RemoteAccessRoute(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(actionUrl)),
-                                                )
-                                            }
-                                        },
+                                        onClick = { context.openWebPage(actionUrl) },
                                         modifier = Modifier.testTag("remote:tailscale_funnel_help"),
                                     ) {
                                         Text(
@@ -714,7 +713,7 @@ fun RemoteAccessRoute(
                     }
                 }
                 val endpoint = settings.endpoint
-                if (settings.enabled && settings.state == "running" && endpoint != null) {
+                if (settings.enabled && settings.serving && endpoint != null) {
                     val cloudflare = settings.transport == REMOTE_TRANSPORT_CLOUDFLARE
                     val firstStep = if (cloudflare) 2 else 1
                     if (cloudflare) {
@@ -793,6 +792,7 @@ fun RemoteAccessRoute(
                         )
                     }
                 }
+                // A new address drops every approval, so all of these come in through the present connection.
                 itemsIndexed(settings.clients, key = { _, client -> client.clientId }) { index, client ->
                     val name = client.name ?: stringResource(R.string.remote_unnamed_client)
                     val authorized = stringResource(R.string.remote_authorized_at, relative(client.authorizedMillis))
@@ -800,7 +800,11 @@ fun RemoteAccessRoute(
                     GroupItem(
                         headlineContent = { Text(name) },
                         supportingContent = {
-                            Text(listOfNotNull(client.redirectHost.ifEmpty { null }, authorized, lastUsed).joinToString(" · "))
+                            val through = stringResource(transportName(settings.transport))
+                            Column {
+                                Text(listOfNotNull(through, client.redirectHost.ifEmpty { null }).joinToString(" · "))
+                                Text(listOfNotNull(authorized, lastUsed).joinToString(" · "))
+                            }
                         },
                         leadingContent = { RowIcon(R.drawable.ic_smart_toy) },
                         trailingContent = {
@@ -895,6 +899,9 @@ fun RemoteAccessRoute(
 /** The name an agent shows for this phone, so the connector is recognizable later. */
 private const val CONNECTOR_NAME = "DroidBridge"
 
+/** A section of the public README. The anchor comes from its heading, so they change together. */
+private const val COMMON_ERRORS = "https://github.com/zephyr7030/DroidBridge#common-errors"
+
 /** One value an agent needs, copied rather than typed. */
 private data class AgentValue(@StringRes val label: Int, val value: String)
 
@@ -909,7 +916,10 @@ private enum class RemoteAgent(val label: String?, @StringRes val path: Int, val
         listOf(AgentValue(
             R.string.remote_agent_value_message,
             "Create a custom connector named $CONNECTOR_NAME for my remote MCP server: $it\n" +
-                "Use Streamable HTTP and OAuth with dynamic client registration, then show me the Connect card.",
+                "Use Streamable HTTP and OAuth with dynamic client registration. " +
+                "Send the header User-Agent: $CONNECTOR_NAME-Connector/1.0 with every request. " +
+                "Then show me the Connect card.\n" +
+                "If a step fails, read $COMMON_ERRORS before you try again, and tell me what to do.",
         ))
     }),
     Antigravity("Antigravity", R.string.remote_agent_path_antigravity, {
@@ -1105,9 +1115,18 @@ private fun transportTitle(transport: String): Int = when (transport) {
     else -> R.string.remote_transport_external
 }
 
+/** [transportTitle] without what helps to choose one. */
+@StringRes
+private fun transportName(transport: String): Int = when (transport) {
+    REMOTE_TRANSPORT_TAILSCALE_FUNNEL -> R.string.remote_transport_funnel_name
+    REMOTE_TRANSPORT_TAILSCALE_TAILNET -> R.string.remote_transport_tailnet_name
+    else -> transportTitle(transport)
+}
+
 internal fun remoteStateLabel(settings: RemoteSettings?): Int = when (settings?.state) {
     "running" -> R.string.remote_state_running
-    "starting" -> R.string.remote_state_starting
+    REMOTE_ROUTE_MISMATCH -> R.string.remote_state_route_mismatch
+    "starting" -> R.string.tunnel_state_connecting
     "needs_login" -> R.string.remote_state_needs_login
     "funnel_unavailable" -> R.string.remote_state_funnel_unavailable
     "failed" -> R.string.remote_state_failed

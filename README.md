@@ -104,7 +104,7 @@ Open **Agent connection** in the app and choose by the agent you use:
 | Your agent | Choose | You need |
 |---|---|---|
 | Gemini, Claude, Muse, Antigravity, or Claude Code and Codex away from the phone | [Remote connection](#remote-connection) | A free Tailscale account, or your own domain |
-| ChatGPT on the web | [ChatGPT official tunnel](#chatgpt-official-tunnel) | A plan with developer mode (Plus or higher) and an OpenAI API key |
+| ChatGPT clients and Dot | [ChatGPT (Dot) official tunnel](#chatgpt-dot-official-tunnel) | An OpenAI API key |
 | An agent on the same phone, or on a computer connected to it by USB | [Local MCP](#local-mcp) | Nothing else |
 
 ### Remote connection
@@ -154,11 +154,11 @@ Then add that address to your agent:
 > [!NOTE]
 > Gemini connections can only be added on its website. Use a computer browser, or switch your phone's browser to the desktop site. After that, the Gemini app on your phone can use the connection too.
 >
-> Add Muse at [muse.ai](https://muse.ai) in a browser. A user reports that its Android app fails with "Unknown client".
+> If Muse asks for a client ID, enter any letters or digits, such as `1`.
 
 Approved agents are listed on the same page, where you can rename or revoke them.
 
-### ChatGPT official tunnel
+### ChatGPT (Dot) official tunnel
 
 The phone asks OpenAI for work, so no port is opened and no public address is needed.
 
@@ -166,9 +166,9 @@ The phone asks OpenAI for work, so no port is opened and no public address is ne
 <summary><b>Set it up</b></summary>
 
 1. On the [OpenAI platform](https://platform.openai.com/settings/organization/tunnels), create a Secure MCP Tunnel and an [API key](https://platform.openai.com/api-keys) that may use it.
-2. In the app, open **ChatGPT official tunnel**, enter the Tunnel ID and the key, and turn it on.
-3. In a computer browser, turn on **Developer mode** in [ChatGPT security settings](https://chatgpt.com/settings/security). It is still rolling out to Plus accounts.
-4. On [ChatGPT plugins](https://chatgpt.com/plugins), choose **Add → Create MCP app**, select your tunnel and set Authentication to **None**.
+2. In the app, open **ChatGPT (Dot) official tunnel**, enter the Tunnel ID and the key, and turn it on.
+3. In a computer browser, open [ChatGPT plugins](https://chatgpt.com/plugins) and choose **Add → Add custom MCP server**. Select your tunnel under **Connection**, set Authentication to **No authentication**, create it as a plugin and install it.
+4. In a new conversation, type `@` and choose the plugin.
 
 </details>
 
@@ -206,13 +206,40 @@ The endpoint speaks MCP 2026-07-28 and also serves clients that begin with `init
 
 </details>
 
+### Custom port
+
+The port is `8765` (root edition: `8766`). Change it under **Settings → Port**; every connection then restarts by itself. What is left for you to do:
+
+| Connection | After the port changed |
+|---|---|
+| Built-in Tailscale, ChatGPT (Dot) official tunnel | Nothing |
+| Cloudflare Tunnel | In Cloudflare, set the service URL of the route to `http://127.0.0.1:<new port>` |
+| Custom external tunnel | Point the tunnel to `http://127.0.0.1:<new port>` |
+| Local MCP | Give the agent the new address, or copy the setup prompt to it again |
+
+### Common errors
+
+For a failed remote connection, first look at **Remote connection** in the app: it shows why the last sign-in failed.
+
+| What you see | Cause and fix |
+|---|---|
+| "Unknown client" | Up to 0.9.5, only client IDs that DroidBridge issued are accepted. Update to 0.9.6 or later, then enter any letters or digits if the agent asks for an ID, such as `1` |
+| 403 with `error 1010` | Cloudflare refuses the default signature of some programs, such as Python's `urllib`, and the request never reaches the phone. Send a `User-Agent` of your own, for example `DroidBridge-Connector/1.0`. If the agent cannot, turn off **Browser integrity check** in Cloudflare under **Security → Settings**; this applies to the whole domain |
+| 403 without that number, through your own tunnel | The tunnel rewrites the `Host` header. Leave it as it is |
+| 401 before signing in | Normal. The agent has to open the sign-in page and pair |
+| 502 or 530 | The tunnel is up but DroidBridge is not, the phone is offline, or the port was changed and Cloudflare or your own tunnel still points to the old one. Open DroidBridge, check that the remote connection is on, and try again after a minute |
+| Muse: "We couldn't complete this app connection" after pairing | The browser that opened the sign-in page is signed in to another Muse account than the Muse app. Use the same account in both, then connect again |
+| "Authorization expired", or the pairing code is refused | The sign-in page and the pairing code last 10 minutes, and 5 wrong codes end the pairing. Start again from the agent and get a new code |
+| `invalid_target` | The agent still has an old address. Add the connection again with the address the app shows now |
+| The agent connected before and now has to sign in again | An approval ends when you revoke it or after 30 days without use. Pair again |
+
 ## Automations
 
 Have an agent create one once, and the phone keeps running it, with no agent, computer or open conversation.
 
-- **When it runs:** at a set time, every so often (1 minute to 30 days), by a calendar rule, when an app shows a notification, or when the network changes or DroidBridge starts.
-- **What it can do:** open apps, tap and type, manage and download files, run commands and check the network, with conditions, repeats and waits.
-- **You can see it:** each run appears in the task list on the home page, where you can open or cancel it.
+- **When it runs:** at a set time, every so often (1 minute to 30 days), by a calendar rule, when an app shows a notification, when the network changes or DroidBridge starts, or only when you run it.
+- **What it can do:** open apps and web addresses, tap and type, send you a notification, manage and download files, run commands and check the network, with conditions, repeats and waits.
+- **You can see it:** each run appears in the recent activity on the home page, where you can open or cancel it. A failed run names the step and the cause.
 
 In the root edition, automations need no app. They carry on after a reboot and wake the system when a run is due.
 
@@ -252,19 +279,19 @@ This is what an agent saves with `automation` → `save`. You don't have to writ
 | Tool | What an agent does with it |
 |---|---|
 | `visual` | See the screen, tap, multi-tap, swipe, drag, pinch, rotate, type and press keys, up to 30 steps at once; read a long list in one go; work on the second screen and hand an app to you |
-| `android` | Open apps (by name on the second screen); read installed apps and the clipboard; read and reply to notifications |
+| `android` | Find, open and install apps (`.apk`, `.xapk`, `.apks`, `.apkm`); use the clipboard; read and reply to notifications, and send you one |
 | `filesystem` | Find, read, write, move, delete, zip and download files |
 | `command` | Run commands |
 | `network` | Diagnose DNS, TCP and TLS; in the root edition, also capture and inject traffic |
 | `automation` | Create and manage automations |
-| `task_control` | See and cancel background tasks |
+| `task_control` | Follow and cancel background tasks |
 | `context` | Read DroidBridge's status, capabilities and fault records |
 
 Every tool says whether it only reads or can change something. Clients such as ChatGPT use this to ask you before they act.
 
 ## Good to know
 
-- The second screen pauses while the phone's screen is off, and DroidBridge never turns the screen on by itself. Unused for 3 minutes, the second screen closes.
+- The second screen pauses while the phone's screen is off, and DroidBridge never turns the screen on by itself. Unused for 2 minutes, the second screen closes.
 - An agent cannot take an app you are using. It can borrow one that is open in the background, and gives it back afterwards.
 - System settings and payment pages hide floating windows, including ours. This is Android's protection, and DroidBridge does not work around it.
 - Shizuku may have to be started again after a reboot.

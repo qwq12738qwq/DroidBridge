@@ -23,7 +23,6 @@ import com.droidbridge.standalone.R as AppR
 import com.droidbridge.standalone.execution.shizuku.ShizukuController
 import com.droidbridge.standalone.execution.android.AccessibilityServiceStartupFact
 import com.droidbridge.standalone.execution.android.MediaProjectionVisualController
-import com.droidbridge.standalone.execution.android.NativeAndroidExecutionDispatcher
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -244,6 +243,7 @@ class DroidBridgeService : Service() {
             hostController::validatesFence,
             scope,
             keepAliveSettings,
+            graph.mainScreenWindows,
         )
         graph.setShizukuPrimitiveBridge(shizukuController.primitiveBridge())
         graph.setShizukuVolumeDown(shizukuController::watchVolumeDown)
@@ -503,10 +503,6 @@ class DroidBridgeService : Service() {
         hostController.setGuardScopeSink(null)
         hostController.setHintSink(null)
         super.onDestroy()
-    }
-
-    fun setForegroundReason(reason: ForegroundReason, active: Boolean) {
-        foregroundReasons.set(reason, active)
     }
 
     private fun publishHint(projection: String) {

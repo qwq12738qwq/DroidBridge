@@ -6,15 +6,17 @@ use crate::{
     ExecutionCancelOutcome, ExecutionCompletion, ExecutionFailure, ExecutionOutcome,
     ExecutionPayload, ExecutionPort, ExecutorRecord, FilesystemPreflightPort, HostControlPort,
     LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken,
-    RuntimeCore, SynchronousAdmission, UI_ENVELOPE_LIMIT_BYTES,
+    RuntimeCore, UI_ENVELOPE_LIMIT_BYTES,
     command::{execution_failure, execution_fence, new_uuid},
+    next_step::AdvisedReason,
+    public_call::PublicCall,
 };
 use contract::{
     AndroidCall, AndroidClipboardInput, AndroidClipboardResult, AndroidIntentInput,
     AndroidIntentResult, AndroidLaunchInput, AndroidNotificationInput, AndroidNotificationResult,
     AndroidPackageInput, AndroidPackageResult, ComponentName, ErrorCode, ForegroundCheck,
     IntentExtraValue, IntentOperation, LaunchResult, NotificationAction, NotificationSummary,
-    PackageFact, RequestId, RuntimeHost, True, UuidV4, VisualCall, VisualSecondScreenInput,
+    PackageFact, RuntimeHost, True, UuidV4, VisualCall, VisualSecondScreenInput,
 };
 use domain::{AndroidRoute, DomainError, ExecutorRequest, PackageInspectFact};
 use std::{
@@ -33,6 +35,7 @@ const NOTIFICATION_STALE_LIMIT: usize = 1_024;
 const PACKAGE_NAME_MAX_BYTES: usize = 255;
 const CLASS_NAME_MAX_BYTES: usize = 512;
 const URI_MAX_BYTES: usize = 4_096;
+const PATH_MAX_BYTES: usize = 4_096;
 const EXTRAS_MAX_KEYS: usize = 32;
 const EXTRA_KEY_MAX_BYTES: usize = 128;
 const EXTRA_STRING_MAX_BYTES: usize = 4_096;
@@ -102,6 +105,8 @@ pub struct PrivilegedPackageRecord {
     pub package_name: String,
     pub version_code: u64,
     pub system: bool,
+    /// Where its APK is; every installation gets a new place, of the same version too.
+    pub code_path: String,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -186,10 +191,26 @@ pub trait AndroidPrimitivePort: Send + Sync {
         claim: &LocalExecutionClaim,
     ) -> Result<Vec<PrivilegedPackageRecord>, ExecutionFailure>;
 
+    /// The version and the names of every app with a launcher icon, by package: in the phone's
+    /// language, and in English where that differs.
+    fn launcher_facts(
+        &self,
+        execution: &AdmittedExecution,
+        claim: &LocalExecutionClaim,
+    ) -> Result<LauncherFacts, ExecutionFailure>;
+
     fn force_stop(
         &self,
         execution: &AdmittedExecution,
         package_name: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure>;
+
+    /// Installs the APK at `path` for user 0, keeping the data of an app it updates.
+    fn install(
+        &self,
+        execution: &AdmittedExecution,
+        path: &str,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure>;
 
@@ -253,6 +274,22 @@ pub trait AndroidPrimitivePort: Send + Sync {
         text: Option<&str>,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure>;
+
+    fn notification_post(
+        &self,
+        execution: &AdmittedExecution,
+        title: &str,
+        text: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure>;
+}
+
+/// What the frontend App knows of the apps with an icon, by package name.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherFacts {
+    pub names: BTreeMap<String, Vec<String>>,
+    pub versions: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -285,7 +322,24 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         unavailable_primitive()
     }
 
+    fn launcher_facts(
+        &self,
+        _: &AdmittedExecution,
+        _: &LocalExecutionClaim,
+    ) -> Result<LauncherFacts, ExecutionFailure> {
+        unavailable_primitive()
+    }
+
     fn force_stop(
+        &self,
+        _: &AdmittedExecution,
+        _: &str,
+        _: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        unavailable_primitive()
+    }
+
+    fn install(
         &self,
         _: &AdmittedExecution,
         _: &str,
@@ -364,6 +418,16 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
     ) -> Result<(), ExecutionFailure> {
         unavailable_primitive()
     }
+
+    fn notification_post(
+        &self,
+        _: &AdmittedExecution,
+        _: &str,
+        _: &str,
+        _: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        unavailable_primitive()
+    }
 }
 
 #[derive(Clone)]
@@ -408,37 +472,19 @@ where
         &'a self,
         execution: AdmittedExecution,
     ) -> PortFuture<'a, Result<ExecutionCompletion, ExecutionFailure>> {
-        let claim = match self.claims.claim(execution.execution_id.clone()) {
-            Ok(claim) => claim,
-            Err(error) => {
-                return Box::pin(async move {
-                    Err(ExecutionFailure {
-                        error,
-                        cleanup_verified: true,
-                    })
-                });
-            }
-        };
         let capabilities = self.capabilities.clone();
         let primitives = self.primitives.clone();
         let own_package = Arc::clone(&self.own_package);
         let notifications = Arc::clone(&self.notifications);
-        let claims = self.claims.clone();
-        Box::pin(async move {
-            let result = execute_android(
+        self.claims.run(execution, |execution, claim| async move {
+            execute_android(
                 &capabilities,
                 &own_package,
                 &primitives,
                 &notifications,
                 &execution,
                 &claim,
-            );
-            let cleanup_verified = match &result {
-                Ok(completion) => completion.cleanup_verified,
-                Err(failure) => failure.cleanup_verified,
-            };
-            claims.finish(&claim, cleanup_verified);
-            result
+            )
         })
     }
 
@@ -450,14 +496,10 @@ where
     }
 }
 
-pub async fn handle_android_public<P, A, E, C, H>(
+pub(crate) async fn handle_android_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
-    request_id: RequestId,
-    agent: Option<String>,
-    payload_sha256: String,
+    request: PublicCall,
     call: AndroidCall,
-    timestamp: String,
-    now_ms: u64,
 ) -> Result<serde_json::Value, crate::ToolFailure>
 where
     P: PersistencePort + 'static,
@@ -473,18 +515,14 @@ where
             package_name,
             screen,
         }) => {
-            if crate::visual::works_on_second_screen(core, &capability, screen) {
+            if crate::visual::works_on_second_screen(core, &capability, screen)? {
                 return crate::handle_visual_public(
                     core,
-                    request_id,
-                    agent,
-                    payload_sha256,
+                    request,
                     VisualCall::SecondScreen(VisualSecondScreenInput::Open {
                         package_name,
                         borrow: false,
                     }),
-                    timestamp,
-                    now_ms,
                 )
                 .await;
             }
@@ -506,29 +544,15 @@ where
         }
         _ => None,
     };
-    let execution_id = new_uuid()?;
-    let route = android_route(&call, host);
-    core.run_synchronous(
-        SynchronousAdmission {
-            request_id,
-            payload_sha256,
-            execution_id,
-            operation: format!("android.{}", android_action(&call)),
-            route: ExecutorRequest::Android(route),
-            payload: ExecutionPayload::AndroidCall(AndroidExecutionEnvelope {
-                call,
-                admitted_at: timestamp.clone(),
-                admitted_at_ms: now_ms,
-                privileged_inspect,
-            }),
-            settlement_bound_bytes: UI_ENVELOPE_LIMIT_BYTES as u64,
-            now_ms,
-        },
-        timestamp,
-        now_ms,
-    )
-    .await
-    .map_err(crate::ToolFailure::Settled)
+    let operation = format!("android.{}", android_action(&call));
+    let route = ExecutorRequest::Android(android_route(&call, host));
+    let payload = ExecutionPayload::AndroidCall(AndroidExecutionEnvelope {
+        call,
+        admitted_at: request.timestamp.clone(),
+        admitted_at_ms: request.now_ms,
+        privileged_inspect,
+    });
+    request.run(core, operation, route, payload).await
 }
 
 /// Revalidates R-ANDROID-002/006/007/008/009 bounds before any executor is resolved.
@@ -539,16 +563,31 @@ pub fn validate_android_input(call: &AndroidCall) -> Result<(), DomainError> {
             | AndroidPackageInput::ForceStop { package_name },
         ) => validate_package_name(package_name),
         AndroidCall::Package(AndroidPackageInput::List {
+            query,
             after_package,
             limit,
             ..
         }) => {
+            if query
+                .as_ref()
+                .is_some_and(|query| query.trim().is_empty() || query.chars().count() > 100)
+            {
+                return Err(DomainError::invalid("query takes 1 to 100 characters"));
+            }
             if !(1..=200).contains(limit) {
                 return Err(DomainError::invalid("package list limit is out of range"));
             }
             after_package
                 .as_deref()
                 .map_or(Ok(()), validate_package_name)
+        }
+        AndroidCall::Package(AndroidPackageInput::Install { path }) => {
+            if !path.starts_with('/') || path.len() > PATH_MAX_BYTES || path.contains('\0') {
+                return Err(DomainError::invalid(
+                    "path must be the absolute path of an APK on the phone",
+                ));
+            }
+            Ok(())
         }
         AndroidCall::Launch(AndroidLaunchInput::Package { package_name, .. }) => {
             validate_package_name(package_name)
@@ -633,6 +672,16 @@ pub fn validate_android_input(call: &AndroidCall) -> Result<(), DomainError> {
             }
             Ok(())
         }
+        AndroidCall::Notification(AndroidNotificationInput::Post { title, text }) => {
+            let fits =
+                |value: &str, limit| !value.trim().is_empty() && value.chars().count() <= limit;
+            if !fits(title, 100) || !fits(text, 1_000) {
+                return Err(DomainError::invalid(
+                    "a notification takes a title of up to 100 characters and a text of up to 1000",
+                ));
+            }
+            Ok(())
+        }
         AndroidCall::Notification(
             AndroidNotificationInput::Get { .. } | AndroidNotificationInput::Dismiss { .. },
         ) => Ok(()),
@@ -661,7 +710,7 @@ fn validate_uri(value: &str) -> Result<(), DomainError> {
 }
 
 /// Parses one S-SHIZUKU-006/S-MAGISK-005 package-shell inventory. Only exact
-/// `package:<name> versionCode:<u64>` records are identity evidence.
+/// `package:<path>=<name> versionCode:<u64>` records are identity evidence.
 pub fn parse_package_inventory(
     stdout: &[u8],
     system: bool,
@@ -677,7 +726,8 @@ pub fn parse_package_inventory(
     let mut records = Vec::new();
     for line in text.split('\n').filter(|line| !line.is_empty()) {
         let rest = line.strip_prefix("package:").ok_or_else(malformed)?;
-        let (name, version) = rest.split_once(" versionCode:").ok_or_else(malformed)?;
+        let (place, version) = rest.rsplit_once(" versionCode:").ok_or_else(malformed)?;
+        let (code_path, name) = place.rsplit_once('=').ok_or_else(malformed)?;
         if name.contains(' ')
             || version.is_empty()
             || !version.bytes().all(|byte| byte.is_ascii_digit())
@@ -689,6 +739,7 @@ pub fn parse_package_inventory(
             package_name: name.to_owned(),
             version_code: version.parse().map_err(|_| malformed())?,
             system,
+            code_path: code_path.to_owned(),
         });
     }
     canonical_inventory(records)
@@ -736,12 +787,13 @@ fn android_route(call: &AndroidCall, host: RuntimeHost) -> AndroidRoute {
             })
         }
         AndroidCall::Package(AndroidPackageInput::List { .. }) => AndroidRoute::PackageList,
-        AndroidCall::Package(AndroidPackageInput::ForceStop { .. }) => {
-            AndroidRoute::PackageForceStop
-        }
+        AndroidCall::Package(
+            AndroidPackageInput::ForceStop { .. } | AndroidPackageInput::Install { .. },
+        ) => AndroidRoute::PackageChange,
         AndroidCall::Launch(_) | AndroidCall::Intent(_) => AndroidRoute::LaunchOrIntent,
         AndroidCall::Clipboard(AndroidClipboardInput::Read {}) => AndroidRoute::ClipboardRead,
         AndroidCall::Clipboard(_) => AndroidRoute::Clipboard,
+        AndroidCall::Notification(AndroidNotificationInput::Post { .. }) => AndroidRoute::OwnApp,
         AndroidCall::Notification(_) => AndroidRoute::Notification,
     }
 }
@@ -966,24 +1018,62 @@ fn execute_package<P: AndroidPrimitivePort>(
                     ));
                 }
             };
-            Ok(AndroidPackageResult::Inspect { package })
+            let launcher = primitives
+                .launcher_facts(execution, claim)
+                .unwrap_or_default();
+            Ok(AndroidPackageResult::Inspect {
+                package: with_launcher_facts(package, &launcher),
+            })
         }
         AndroidPackageInput::List {
+            query,
             include_system,
             after_package,
             limit,
         } => {
             require_privileged_package_source(execution)?;
+            let include_system = *include_system || query.is_some();
             let inventory = validated_inventory(
-                primitives.package_inventory(execution, *include_system, claim)?,
-                *include_system,
+                primitives.package_inventory(execution, include_system, claim)?,
+                include_system,
             )?;
+            let launcher = primitives.launcher_facts(execution, claim);
+            let launcher = match query {
+                // Without them, a name would seem to belong to no app.
+                Some(_) => launcher?,
+                None => launcher.unwrap_or_default(),
+            };
+            let query = query.as_ref().map(|query| query.trim().to_lowercase());
+            let has_name = |package_name: &str, query: &str| {
+                launcher
+                    .names
+                    .get(package_name)
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name.to_lowercase().contains(query))
+            };
+            // Many parts of the system have the word in their package name only.
+            let by_name = query.as_ref().is_some_and(|query| {
+                inventory
+                    .iter()
+                    .any(|record| has_name(&record.package_name, query))
+            });
+            let wanted = |package_name: &str| {
+                query.as_ref().is_none_or(|query| {
+                    if by_name {
+                        has_name(package_name, query)
+                    } else {
+                        package_name.to_lowercase().contains(query)
+                    }
+                })
+            };
             let remaining: Vec<_> = inventory
                 .into_iter()
                 .filter(|record| {
                     after_package
                         .as_deref()
                         .is_none_or(|after| record.package_name.as_str() > after)
+                        && wanted(&record.package_name)
                 })
                 .collect();
             let limit = *limit as usize;
@@ -991,7 +1081,7 @@ fn execute_package<P: AndroidPrimitivePort>(
             let packages: Vec<PackageFact> = remaining
                 .into_iter()
                 .take(limit)
-                .map(package_fact)
+                .map(|record| with_launcher_facts(package_fact(record), &launcher))
                 .collect();
             let next_after_package = truncated
                 .then(|| packages.last().map(|fact| fact.package_name.clone()))
@@ -1016,6 +1106,27 @@ fn execute_package<P: AndroidPrimitivePort>(
             Ok(AndroidPackageResult::ForceStop {
                 package_name: package_name.clone(),
                 completed: True,
+            })
+        }
+        AndroidPackageInput::Install { path } => {
+            require_privileged_package_source(execution)?;
+            let before = primitives.package_inventory(execution, true, claim)?;
+            claim.checkpoint().map_err(verified_failure)?;
+            primitives.install(execution, path, claim)?;
+            // What it installed is read back, since the installer does not name it. Not knowing it,
+            // as when another app changed meanwhile, does not undo the installation.
+            let mut changed = primitives
+                .package_inventory(execution, true, claim)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|record| !before.contains(record));
+            let changed = changed.next().filter(|_| changed.next().is_none());
+            let launcher = primitives
+                .launcher_facts(execution, claim)
+                .unwrap_or_default();
+            Ok(AndroidPackageResult::Install {
+                installed: True,
+                package: changed.map(|record| with_launcher_facts(package_fact(record), &launcher)),
             })
         }
     }
@@ -1079,9 +1190,22 @@ fn validated_inventory(
     canonical_inventory(records).map_err(verified_failure)
 }
 
+fn with_launcher_facts(mut fact: PackageFact, launcher: &LauncherFacts) -> PackageFact {
+    fact.name = launcher
+        .names
+        .get(&fact.package_name)
+        .and_then(|names| names.first().cloned());
+    fact.version_name = fact
+        .version_name
+        .or_else(|| launcher.versions.get(&fact.package_name).cloned())
+        .filter(|name| name.len() <= VERSION_NAME_MAX_BYTES);
+    fact
+}
+
 fn package_fact(record: PrivilegedPackageRecord) -> PackageFact {
     PackageFact {
         package_name: record.package_name,
+        name: None,
         version_name: None,
         version_code: Some(record.version_code),
         enabled: None,
@@ -1220,6 +1344,11 @@ fn execute_notification<P: AndroidPrimitivePort>(
                 action_index: *action_index,
                 invoked: True,
             })
+        }
+        AndroidNotificationInput::Post { title, text } => {
+            claim.checkpoint().map_err(verified_failure)?;
+            primitives.notification_post(execution, title.trim(), text.trim(), claim)?;
+            Ok(AndroidNotificationResult::Post { posted: True })
         }
     }
 }
@@ -1640,6 +1769,14 @@ struct PackageRecordWire {
     package_name: String,
     version_code: u64,
     system: bool,
+    code_path: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallOutcomeWire {
+    exit_code: Option<i32>,
+    output: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1939,8 +2076,120 @@ pub fn bridge_shizuku_package_inventory<D: AndroidExecutionDispatch + ?Sized>(
             package_name: record.package_name,
             version_code: record.version_code,
             system: record.system,
+            code_path: record.code_path,
         })
         .collect())
+}
+
+/// Decodes what the frontend App answers in either edition.
+pub fn decode_launcher_facts(bytes: &[u8]) -> Result<LauncherFacts, DomainError> {
+    bridge_decode(bytes)
+}
+
+pub fn bridge_launcher_facts<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+) -> Result<LauncherFacts, DomainError> {
+    decode_launcher_facts(&bridge_call(
+        dispatch,
+        "LauncherFacts",
+        serde_json::json!({}),
+        execution,
+    )?)
+}
+
+pub fn bridge_notification_post<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+    title: &str,
+    text: &str,
+) -> Result<(), DomainError> {
+    bridge_completed(
+        dispatch,
+        "NotificationPost",
+        serde_json::json!({ "title": title, "text": text }),
+        execution,
+    )
+    .map_err(name_missing_notification_permission)
+}
+
+/// The App refuses only when the user does not let it notify.
+pub fn name_missing_notification_permission(error: DomainError) -> DomainError {
+    if error.code == ErrorCode::PermissionDenied {
+        DomainError::new(error.code, NOTIFICATIONS_NOT_ALLOWED.reason)
+    } else {
+        error
+    }
+}
+
+const NOTIFICATIONS_NOT_ALLOWED: AdvisedReason = AdvisedReason {
+    reason: "notifications of DroidBridge are not allowed",
+    guidance: "The user does not let DroidBridge show notifications, so nothing was shown. Tell them here instead, or ask them to allow DroidBridge's notifications in Android settings.",
+};
+
+/// Installs the APK or the archive of split APKs at `$1`. The App edition's Shizuku service runs the
+/// same file.
+pub const APK_INSTALL_SCRIPT: &str = include_str!("../resources/droidbridge/install.sh");
+pub const APK_INSTALL_TIMEOUT_MS: u64 = 300_000;
+
+/// What became of [`APK_INSTALL_SCRIPT`]. Android names its reason, such as
+/// `INSTALL_FAILED_VERSION_DOWNGRADE`, which is passed on.
+pub fn install_outcome(exit_code: Option<i32>, output: &str) -> Result<(), DomainError> {
+    match exit_code {
+        Some(0) if output.lines().any(|line| line.trim() == "Success") => Ok(()),
+        Some(44) => Err(DomainError::new(ErrorCode::NotFound, NO_APK.reason)),
+        Some(45) => Err(DomainError::new(
+            ErrorCode::PermissionDenied,
+            "this APK cannot be read",
+        )),
+        Some(47) => Err(DomainError::new(ErrorCode::IoError, NO_DATA_FILES.reason)),
+        _ => Err(output
+            .split(|character: char| !(character.is_ascii_uppercase() || character == '_'))
+            .find(|word| word.starts_with("INSTALL_"))
+            .map_or(
+                DomainError::new(ErrorCode::ExecutionFailed, "Android's installer failed"),
+                |reason| DomainError {
+                    peer_reason: Some(reason.to_owned()),
+                    ..DomainError::invalid(APK_REFUSED.reason)
+                },
+            )),
+    }
+}
+
+const NO_APK: AdvisedReason = AdvisedReason {
+    reason: "no file at this path on the phone",
+    guidance: "No file is at this path on the phone. Give the absolute path of the file, for example the one filesystem download returned.",
+};
+const APK_REFUSED: AdvisedReason = AdvisedReason {
+    reason: "Android refused to install this APK",
+    guidance: "Android refused this APK and nothing was changed; peer_reason is its own reason. INSTALL_FAILED_VERSION_DOWNGRADE: a newer version is installed. INSTALL_FAILED_UPDATE_INCOMPATIBLE: the installed app has another signature and would have to be removed with its data first; ask the user. INSTALL_PARSE_FAILED: the file is damaged or no APK. INSTALL_FAILED_MISSING_SPLIT or INSTALL_FAILED_INVALID_APK: parts of the app are missing, or belong to different apps; get the whole app as one .apk, .xapk or .apks. INSTALL_FAILED_NO_MATCHING_ABIS: the file is for another processor; get the one for this phone, on most phones arm64-v8a.",
+};
+const NO_DATA_FILES: AdvisedReason = AdvisedReason {
+    reason: "the app is installed, but not its data files",
+    guidance: "The app itself is installed. The data files (OBB) that came with it could not be copied to Android/obb, for example because the storage is full, so it may not start. Free some space and install the same file again.",
+};
+
+/// Every reason of this module that comes with advice.
+pub(crate) const ADVISED: &[AdvisedReason] = &[
+    NO_APK,
+    APK_REFUSED,
+    NO_DATA_FILES,
+    NOTIFICATIONS_NOT_ALLOWED,
+];
+
+pub fn bridge_shizuku_install<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+    path: &str,
+) -> Result<(), DomainError> {
+    let bytes = bridge_call(
+        dispatch,
+        "ShizukuPackagePrimitive",
+        serde_json::json!({ "operation": "install", "path": path }),
+        execution,
+    )?;
+    let outcome: InstallOutcomeWire = bridge_decode(&bytes)?;
+    install_outcome(outcome.exit_code, &outcome.output)
 }
 
 pub fn bridge_shizuku_force_stop<D: AndroidExecutionDispatch + ?Sized>(

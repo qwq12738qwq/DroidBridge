@@ -1,14 +1,13 @@
 use crate::{
-    HelperFamily, HelperHello, HelperRegistry, MagiskExecutorFence, MagiskExecutorHandle,
-    ModuleIdentity, ModuleObservation, SourceGeneration, WakeAlarmProbe,
+    HelperFamily, HelperHello, HelperRegistry, ModuleIdentity, ModuleObservation, SourceGeneration,
+    WakeAlarmProbe,
     android::{HelperConnection, HelperPort, MagiskAndroidPort, run_clipboard_child},
     automation_wake::RealtimeAlarmWake,
-    command::{CommandQuarantine, MagiskCommandProcessPort, RootCommandGuard},
+    command::{MagiskCommandProcessPort, RootCommandGuard},
     content::RootContentPort,
     helper_family_facts,
     magisk_guard_recovery::{
-        FilesystemMagiskGuardRecovery, ProcFacts, execute_guard_recovery, probe_root_guard,
-        read_boot_id, read_start_ticks,
+        FilesystemMagiskGuardRecovery, execute_guard_recovery, probe_root_guard,
     },
     network::{
         MagiskCaptureBackend, MagiskNetworkSource, NativeNetworkDefaultEventSource,
@@ -28,8 +27,9 @@ use contract::{
 };
 use domain::DomainError;
 use persistence::{
-    JsonPersistencePort, LifetimeLease, RuntimeArtifactPort, RuntimeLive, RuntimeOwner, StateStore,
-    await_guard_recovery_plan,
+    ExecutionGuard, GuardQuarantine, JsonPersistencePort, LifetimeLease, ProcFacts,
+    RuntimeArtifactPort, RuntimeLive, RuntimeOwner, StateStore, await_guard_recovery_plan,
+    read_boot_id, read_start_ticks,
 };
 use runtime::{
     ApkCapabilityPort, ApkRuntimeVertical, AutomationScheduler, BoottimeClock, CapabilityPort,
@@ -68,9 +68,8 @@ pub(crate) struct MagiskHost {
     wake_alarm_ready: bool,
     capability_generation: SourceGeneration,
     helper_generation: SourceGeneration,
-    command_quarantine: Arc<CommandQuarantine>,
+    command_quarantine: GuardQuarantine,
     cleanup_watch: CleanupWatch,
-    executor: MagiskExecutorHandle,
     /// The fault that ended this instance's resident Automation scheduler, published as explicit
     /// capability loss by the next runtime fact refresh.
     automation_fault: Arc<StdMutex<Option<DomainError>>>,
@@ -127,7 +126,9 @@ impl HostSubmitter {
     }
 
     pub(crate) fn stop_main_screen_agent(&self) -> Result<(), DomainError> {
-        runtime::stop_main_screen_agent(&self.core)
+        let now_ms = u64::try_from(Utc::now().timestamp_millis())
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
+        runtime::stop_main_screen_agent(&self.core, now_ms)
     }
 
     pub(crate) fn stop_choice_changed(&self) -> Result<(), DomainError> {
@@ -158,7 +159,20 @@ impl HostSubmitter {
     }
 }
 
+/// None on a phone whose kernel names its battery otherwise.
+fn battery() -> Option<contract::Battery> {
+    let fact = |name: &str| {
+        std::fs::read_to_string(format!("/sys/class/power_supply/battery/{name}")).ok()
+    };
+    Some(contract::Battery {
+        percent: fact("capacity")?.trim().parse().ok()?,
+        charging: matches!(fact("status")?.trim(), "Charging" | "Full"),
+    })
+}
+
 impl runtime::McpHost for HostSubmitter {
+    const RUN_AS: &'static str = "root";
+
     fn submit<'a>(
         &'a self,
         envelope: Vec<u8>,
@@ -272,6 +286,7 @@ impl MagiskHost {
         vertical.set_fault_source(Arc::new(persistence::PersistedFaultSource::new(
             canonical_base,
         )))?;
+        vertical.set_battery_source(Arc::new(battery))?;
         vertical.enable_release_checks();
         let mut guard_ready = recovery.guards_are_clean()
             && probe_root_guard(
@@ -315,7 +330,7 @@ impl MagiskHost {
             wake_alarm_ready,
             capability_generation.current(),
         )?;
-        let notification_events = NotificationEvents::default();
+        let notification_events = NotificationEvents::new(identity.frontend_package);
         let helper = framework_boot_completed()
             .then(|| {
                 FrameworkHelper::start(
@@ -385,14 +400,18 @@ impl MagiskHost {
         host_control.prepare()?;
         host_control.activate(&capabilities.current()?.fence)?;
         let artifacts = RuntimeArtifactPort::new(Arc::clone(&store), Arc::clone(&lease));
-        let command_quarantine = Arc::new(CommandQuarantine::default());
+        // A file that cannot be removed now only takes space until the next start tries again.
+        let _ = artifacts.remove_unlisted();
+        let command_quarantine = GuardQuarantine::default();
         let command_root = Arc::new(RootCommandGuard::new(
-            canonical_base.to_path_buf(),
+            ExecutionGuard {
+                base: canonical_base.to_path_buf(),
+                boot_id: boot_id.clone(),
+                runtime_epoch: owner.runtime_epoch.clone(),
+                runtime_instance_id: instance_id.clone(),
+                quarantine: command_quarantine.clone(),
+            },
             crate::command::guard_path(module_root),
-            owner.runtime_epoch.clone(),
-            instance_id.clone(),
-            boot_id.clone(),
-            Arc::clone(&command_quarantine),
         ));
         let content = RootContentPort::new(canonical_base.to_path_buf(), command_root.clone());
         let executions = CompositeExecutionSurface::new(
@@ -424,6 +443,7 @@ impl MagiskHost {
                 .with_primitives(MagiskAndroidPort::new(
                     command_root.clone(),
                     helper_port.clone(),
+                    identity.frontend_package,
                 )),
         )
         .with_visual(
@@ -438,11 +458,13 @@ impl MagiskHost {
                         module_root.join("frontend.apk"),
                         "com.droidbridge.root.SecondScreenServer",
                         vec![identity.frontend_package],
+                        true,
                     ),
                     ScreenProcess::new(
                         module_root.join("frontend.apk"),
                         "com.droidbridge.root.MainScreenInputServer",
                         Vec::new(),
+                        false,
                     ),
                 )),
         );
@@ -496,15 +518,6 @@ impl MagiskHost {
             )?;
             vertical.set_unavailable("CLEANUP_UNVERIFIED")?;
         }
-        let executor = MagiskExecutorHandle::new(
-            MagiskExecutorFence {
-                runtime_epoch: owner.runtime_epoch.clone(),
-                host_generation: owner.host_generation,
-                runtime_instance_id: instance_id.clone(),
-                source_generation: capability_generation.current(),
-            },
-            helper.as_ref().map(|_| helper_generation.current()),
-        )?;
         let automation_fault = Arc::new(StdMutex::new(None));
         spawn_automation_scheduler(
             &async_runtime,
@@ -537,7 +550,6 @@ impl MagiskHost {
             helper_generation,
             command_quarantine,
             cleanup_watch,
-            executor,
             automation_fault,
             async_runtime,
         })
@@ -626,7 +638,6 @@ impl MagiskHost {
                     generation,
                 )?;
             }
-            self.refresh_executor()?;
         }
         if self.module_ready != observed_module_ready {
             self.module_ready = observed_module_ready;
@@ -654,7 +665,6 @@ impl MagiskHost {
                     generation,
                 )?;
             }
-            self.refresh_executor()?;
         }
 
         if self.helper.as_mut().is_some_and(FrameworkHelper::is_alive) {
@@ -680,7 +690,6 @@ impl MagiskHost {
         if self.helper.is_some() {
             self.helper = None;
             self.helper_port.withdraw();
-            self.executor = self.executor.without_helper();
             self.publish_helper_state(false)?;
             return Ok(());
         }
@@ -729,18 +738,6 @@ impl MagiskHost {
                 generation,
             )?;
         }
-        self.refresh_executor()
-    }
-
-    fn refresh_executor(&mut self) -> Result<(), DomainError> {
-        let mut fence = self.executor.fence().clone();
-        fence.source_generation = self.capability_generation.current();
-        self.executor = MagiskExecutorHandle::new(
-            fence,
-            self.helper
-                .as_ref()
-                .map(|_| self.helper_generation.current()),
-        )?;
         Ok(())
     }
 }
@@ -984,7 +981,7 @@ impl FrameworkHelper {
         generation: u64,
         notification_events: NotificationEvents,
     ) -> Result<Self, DomainError> {
-        let mut registry = HelperRegistry::new(sdk_int, generation)?;
+        let registry = HelperRegistry::new(sdk_int, generation)?;
         let run_directory = module_root.join("run");
         fs::create_dir_all(&run_directory)
             .map_err(|_| io_error("cannot create helper run directory"))?;

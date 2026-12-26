@@ -50,12 +50,32 @@ pub struct SecondScreenStep {
     pub request: SecondScreenRequest,
 }
 
-/// Where an input was checked. The device refuses it on any other screen or task, so one that
-/// another agent or the user put in front in between is never touched.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// Where an input was checked. The device refuses it anywhere else, so what another agent, the user
+/// or the app itself put in front in between is never touched.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SecondScreenPlace {
     pub generation: u64,
+    pub openings: u64,
     pub task_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+}
+
+impl SecondScreenPlace {
+    pub(super) fn opening(&self) -> SecondScreenOpening {
+        SecondScreenOpening {
+            generation: self.generation,
+            openings: self.openings,
+        }
+    }
+}
+
+/// One use of the second screen: until an app is opened there again, by any agent, every page it
+/// shows came from the same work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SecondScreenOpening {
+    generation: u64,
+    openings: u64,
 }
 
 /// Said once an observation that named no screen had to show the main one.
@@ -107,8 +127,14 @@ struct Facts {
     /// The user pressed Done, and that closed the app.
     #[serde(default)]
     finished_by_user: bool,
+    /// The user moved the app to the main screen themselves, which ended the second screen.
+    #[serde(default)]
+    taken_by_user: bool,
     #[serde(default)]
     generation: u64,
+    /// How many times an agent has opened an app on this second screen.
+    #[serde(default)]
+    openings: u64,
     #[serde(default)]
     display: Option<DisplayGeometry>,
     #[serde(default)]
@@ -127,6 +153,19 @@ struct Facts {
 }
 
 impl Facts {
+    /// The page in front, as an input has to name it.
+    fn place(&self) -> Result<SecondScreenPlace, ExecutionFailure> {
+        Ok(SecondScreenPlace {
+            generation: self.generation,
+            openings: self.openings,
+            task_id: self.task_id.ok_or_else(invalid_reply)?,
+            activity: self
+                .foreground
+                .as_ref()
+                .and_then(|foreground| foreground.activity.clone()),
+        })
+    }
+
     fn unread(&self) -> ExecutionFailure {
         match self.nodes_refused.as_deref() {
             Some(READER_BUSY) => refusal(READER_BUSY),
@@ -146,6 +185,7 @@ struct Refusal {
 const STOPPED_BY_USER: &str = "STOPPED_BY_USER";
 const WAIT_OVER: &str = "WAIT_OVER";
 const READER_BUSY: &str = "READER_BUSY";
+const OTHER_APP: &str = "OTHER_APP";
 pub(super) const TARGET_CHANGED: &str = "second screen target changed";
 const NOT_SUPPORTED: &str = "this phone has no usable second screen";
 
@@ -160,7 +200,7 @@ const REFUSALS: &[Refusal] = &[
         token: "NOT_OPEN",
         code: ErrorCode::NotFound,
         reason: "second screen is not open",
-        guidance: "No app is open on the second screen, where you work by default; one left unused for 3 minutes closes by itself. Open one with android launch, or observe the user's own screen with screen=\"main\". If you have no `screen` parameter, your tool list is outdated: ask the user to refresh the DroidBridge tools in your client and start a new chat.",
+        guidance: "No app is open on the second screen, where you work by default; one left unused for 2 minutes closes by itself. Open one with android launch, or observe the user's own screen with screen=\"main\".",
     },
     Refusal {
         token: STOPPED_BY_USER,
@@ -173,6 +213,12 @@ const REFUSALS: &[Refusal] = &[
         code: ErrorCode::CapabilityUnavailable,
         reason: "the user has the second screen's app",
         guidance: "The user has the app on the main screen and is acting there. Wait for them with visual second_screen, operation wait; the app comes back here when they press Done.",
+    },
+    Refusal {
+        token: "TAKEN_BY_USER",
+        code: ErrorCode::CapabilityUnavailable,
+        reason: "the user took the app to the main screen",
+        guidance: TAKEN,
     },
     Refusal {
         token: WAIT_OVER,
@@ -191,12 +237,6 @@ const REFUSALS: &[Refusal] = &[
         code: ErrorCode::PermissionDenied,
         reason: "app is in use on the main screen",
         guidance: "The user has this app in front on the main screen, and opening it on the second screen would take it away from them. If you only need to read it, observe with screen=\"main\"; otherwise ask them to leave it first.",
-    },
-    Refusal {
-        token: "APP_RUNNING",
-        code: ErrorCode::AlreadyExists,
-        reason: "app is already open on the main screen",
-        guidance: "This app is open in the background on the main screen, so using it here moves the user's own page. If the task may continue from that page, open it with visual second_screen, operation open, its package_name and borrow=true. Other apps you opened stay there, so do not close anything first. It goes back when you close the second screen at the end.",
     },
     Refusal {
         token: "APP_NOT_FOUND",
@@ -241,6 +281,12 @@ const REFUSALS: &[Refusal] = &[
         guidance: "The second screen was closed and opened again after that observation. Observe it again and use the new references.",
     },
     Refusal {
+        token: OTHER_APP,
+        code: ErrorCode::StaleReference,
+        reason: "another app was opened on the second screen",
+        guidance: "Since that observation an app was opened on the second screen, perhaps by another agent, so this label was not looked for. Observe again to see whose app it shows. Agents that share this phone take turns with visual lease.",
+    },
+    Refusal {
         token: "TARGET_CHANGED",
         code: ErrorCode::StaleReference,
         reason: TARGET_CHANGED,
@@ -264,6 +310,12 @@ const REFUSALS: &[Refusal] = &[
         reason: "second screen did not accept the input",
         guidance: "Android refused the input on the second screen and nothing was done. Observe the second screen again before retrying.",
     },
+    Refusal {
+        token: "SCREEN_LOST",
+        code: ErrorCode::IoError,
+        reason: "the second screen ended unexpectedly",
+        guidance: "The second screen ended by itself. If the user already had its app open, it may have been closed instead of going back to them: tell them so, then open it again if the task still needs it.",
+    },
 ];
 
 /// What the agent should do about a second screen refusal, found by the reason its error carries.
@@ -274,21 +326,22 @@ pub(crate) fn refusal_guidance(reason: &str) -> Option<&'static str> {
         .map(|refusal| refusal.guidance)
 }
 
-const FINISH: &str = "Work there with visual interact, on the references of the observation that came with this, or observe first if there is none. When the user has to do something midway, call hand_over with then=resume and a message saying what. When you are finished, use close, or hand_over with then=keep to leave the app open for them.";
+const FINISH: &str = "Work there with visual interact, on the references of the observation that came with this, or observe first if there is none. When the user has to do something midway, call visual second_screen, operation hand_over, with then=resume and a message saying what. When you are finished or cannot go on, call visual second_screen, operation close, or operation hand_over with then=keep to leave the app open for them.";
+const BORROWED: &str = " The user already had this app open, so this is their own page: change only what the task needs. It goes back to the main screen when you close.";
 const WAITING: &str = "Handed over: the user has the app on the main screen and has not pressed Done yet. Call visual second_screen, operation wait, to go on waiting.";
 const WAITED: &str = "The user still has the app and has not pressed Done, and waiting is over: do not call wait again now. End your turn: tell them what to do, to press Done (操作完成) in the small window, and then to write to you here, because nothing can wake you by itself. Start with wait when they do.";
 const UNSEEN: &str = "Handed over, but the app in front hides floating windows, so the user sees neither your message nor the Done button, and waiting is no use. End your turn now: tell them what to do, that the Done button (操作完成) appears once they leave the app, for example by going to the home screen, and to write to you here after pressing it. Start with wait when they do.";
-const LAST_STEP: &str = "Handed over: the user does the last step on the main screen, and their Done closes the app. Nothing is left for you there; tell them what to do and end your turn.";
+const LAST_STEP: &str = "Handed over: the user does the last step on the main screen, and their Done ends the second screen: an app you opened closes, one they had open before stays with them. Nothing is left for you there; tell them what to do and end your turn.";
 const LAST_STEP_UNSEEN: &str = " The app in front hides floating windows, so the user sees neither your message nor the Done button: tell them here what to do, and that the Done button appears once they leave the app, for example by going to the home screen.";
 const KEPT: &str = "Handed over for good: the app is in front of the user and stays open, and the second screen has ended. Nothing was shown to them, so tell them.";
+const TAKEN: &str = "The user moved the app to the main screen themselves and has it now, and the second screen has ended. Leave that app to them: do not open it again or act in it on the main screen unless they ask you to. Tell them how far you got; go on only with what needs another app.";
 const RETURNED: &str = "The user pressed Done and the app is back on the second screen, yours again. Its page has changed since you last saw it, so observe it before you go on.";
 const RETURNED_EMPTY: &str = "The user pressed Done, but the app is no longer open. Open it again if the task still needs it, or use close.";
 const LEFT_THERE: &str = "The second screen has ended. This app is still open on the main screen, where the user has it; tell them if they can close it.";
 const LEFT: &str = "The user closed the app without pressing Done, so it is unknown whether they did their part. Ask them, or open it again and look.";
-const CLOSED: &str = "The user pressed Done and the app was closed. The second screen has ended; nothing is left to do.";
+const CLOSED: &str = "The user pressed Done and the second screen has ended: an app you opened was closed, one they had open before is with them again. Nothing is left to do.";
 
-/// One call waits no longer, because some clients give up on a call after about a minute.
-const USER_WAIT: Duration = Duration::from_secs(45);
+const USER_WAIT: Duration = crate::ingress::CALL_WAIT;
 /// All calls together wait no longer for one hand-over. The user may be away, and an agent that
 /// goes on asking spends its turn on nothing.
 const USER_PATIENCE: Duration = Duration::from_secs(180);
@@ -297,61 +350,107 @@ const EMPTY: &str =
     "No app is open on the second screen. Open one, or use close if the task is finished.";
 
 /// Whether a call belongs to the second screen: it says so, its reference was taken there, or it
-/// names no screen on a phone that has one.
+/// observes without naming a screen on a phone that has one. A reference that is not known, because
+/// it expired or never was one, tells no screen, so the call is refused.
 pub(super) fn addressed_by(
     call: &VisualCall,
     offered: bool,
     cache: &VisualObservationCache,
-) -> bool {
-    let node = |node_ref: &str| {
-        cache
-            .node_owners
-            .get(node_ref)
-            .and_then(|key| cache.records.get(key))
-            .is_some_and(|record| record.second_screen)
+) -> Result<bool, DomainError> {
+    let named = |place: TouchPlace<'_>| match place {
+        TouchPlace::Node(node_ref) => cache.node_record(node_ref).map(on_second_screen),
+        TouchPlace::Observation(id) => cache.record(id).map(on_second_screen),
     };
-    let observation = |id: &UuidV4| {
-        cache
-            .records
-            .get(id.as_str())
-            .is_some_and(|record| record.second_screen)
-    };
-    let interaction = |input: &VisualInteractInput| match touch_place(input) {
-        Some(TouchPlace::Node(node_ref)) => node(node_ref),
-        Some(TouchPlace::Observation(id)) => observation(id),
-        None => match input {
-            VisualInteractInput::Text {
-                node_ref: Some(node_ref),
-                ..
-            } => node(node_ref),
-            VisualInteractInput::Text { observation_id, .. }
-            | VisualInteractInput::Key { observation_id, .. } => {
-                observation_id.as_ref().is_some_and(observation)
-            }
-            _ => false,
-        },
-    };
-    match call {
+    Ok(match call {
         VisualCall::SecondScreen(_) => true,
         VisualCall::Observe(input) => match input.screen {
             Some(screen) => screen == VisualScreen::Second,
             None => offered && !cache.second_screen_unsupported,
         },
         VisualCall::View(_) | VisualCall::Lease(_) => false,
-        VisualCall::Interact(input) => interaction(input),
-        VisualCall::ReadList(input) => observation(&input.observation_id),
+        VisualCall::Interact(input) => named_place(input).map_or(Ok(false), named)?,
+        VisualCall::ReadList(input) => named(TouchPlace::Observation(&input.observation_id))?,
         VisualCall::Sequence(input) => {
-            // Labels alone name no screen, so they mean the one an observation would show.
-            let mut named = input.steps.iter().filter_map(|step| match step {
-                VisualSequenceStep::Interact(input) => Some(interaction(input)),
-                VisualSequenceStep::Label(step) => step.observation_id.as_ref().map(observation),
-            });
-            match named.next() {
-                Some(first) => first || named.any(|second| second),
-                None => offered && !cache.second_screen_unsupported,
+            let screens = input
+                .steps
+                .iter()
+                .filter_map(step_place)
+                .map(named)
+                .collect::<Result<Vec<_>, _>>()?;
+            if screens.is_empty()
+                && matches!(input.steps.first(), Some(VisualSequenceStep::Label(_)))
+            {
+                return Err(DomainError::invalid(LABEL_NEEDS_APP));
             }
+            screens.contains(&true)
+        }
+    })
+}
+
+/// The reference that ties an input to what its caller saw.
+fn named_place(input: &VisualInteractInput) -> Option<TouchPlace<'_>> {
+    touch_place(input).or(match input {
+        VisualInteractInput::Text {
+            node_ref: Some(node_ref),
+            ..
+        } => Some(TouchPlace::Node(node_ref)),
+        VisualInteractInput::Text { observation_id, .. }
+        | VisualInteractInput::Key { observation_id, .. } => {
+            observation_id.as_ref().map(TouchPlace::Observation)
+        }
+        _ => None,
+    })
+}
+
+fn step_place(step: &VisualSequenceStep) -> Option<TouchPlace<'_>> {
+    match step {
+        VisualSequenceStep::Interact(input) => named_place(input),
+        VisualSequenceStep::Label(step) => {
+            step.observation_id.as_ref().map(TouchPlace::Observation)
         }
     }
+}
+
+fn on_second_screen(record: &VisualObservationRecord) -> bool {
+    record.second_screen.is_some()
+}
+
+/// The app each label of a sequence is meant for: that of its own observation, or of the first
+/// reference in the sequence, which all act on one screen.
+pub(super) fn label_opening(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    now_ms: u64,
+    input: &VisualSequenceInput,
+    step: &VisualLabelStep,
+) -> Result<SecondScreenOpening, ExecutionFailure> {
+    let place = match &step.observation_id {
+        Some(id) => Some(TouchPlace::Observation(id)),
+        None => input.steps.iter().find_map(step_place),
+    }
+    .ok_or_else(|| verified_failure(DomainError::invalid(LABEL_NEEDS_APP)))?;
+    seen_opening(observations, now_ms, place)
+}
+
+/// The app that a caller saw, by a reference that is still good.
+pub(super) fn seen_opening(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    now_ms: u64,
+    place: TouchPlace<'_>,
+) -> Result<SecondScreenOpening, ExecutionFailure> {
+    let cache = observations.lock().map_err(|_| internal_visual_lock())?;
+    match place {
+        TouchPlace::Node(node_ref) => cache.node_record(node_ref),
+        TouchPlace::Observation(id) => cache.record(id),
+    }
+    .and_then(|record| {
+        if record.expired(now_ms) {
+            return Err(stale_reference());
+        }
+        record
+            .second_screen
+            .ok_or_else(|| DomainError::invalid(OTHER_SCREEN))
+    })
+    .map_err(verified_failure)
 }
 
 /// The app is back, even when the agent did not ask about the hand-over first.
@@ -407,6 +506,10 @@ fn refusal(token: &str) -> ExecutionFailure {
             .map(|refusal| DomainError::new(refusal.code, refusal.reason))
             .unwrap_or_else(|| DomainError::new(ErrorCode::IoError, "second screen failed")),
     )
+}
+
+pub(super) fn other_app() -> ExecutionFailure {
+    refusal(OTHER_APP)
 }
 
 fn invalid_reply() -> ExecutionFailure {
@@ -557,6 +660,7 @@ async fn manage<P: VisualPrimitivePort>(
         (Some(HandOverState::Kept), ..) if matches!(input, VisualSecondScreenInput::Close {}) => {
             Some(LEFT_THERE)
         }
+        (Some(HandOverState::Kept), ..) if facts.taken_by_user => Some(TAKEN),
         (Some(HandOverState::Kept), ..) => Some(KEPT),
         (None, true, _) if asked => Some(LEFT),
         (None, true, true) => Some(FINISH),
@@ -580,8 +684,12 @@ async fn manage<P: VisualPrimitivePort>(
         input_lease,
         main_screen_app: facts.main_screen_app,
         next: next.map(|next| {
-            let unseen = next == LAST_STEP && facts.message_shown == Some(false);
-            format!("{next}{}", if unseen { LAST_STEP_UNSEEN } else { "" })
+            let more = match next {
+                LAST_STEP if facts.message_shown == Some(false) => LAST_STEP_UNSEEN,
+                FINISH if facts.borrowed => BORROWED,
+                _ => "",
+            };
+            format!("{next}{more}")
         }),
         observation: None,
         observation_unavailable_reason: None,
@@ -623,14 +731,17 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
     input: &VisualObserveInput,
 ) -> Result<serde_json::Value, ExecutionFailure> {
     let observation_id = execution.execution_id.clone();
-    let (facts, image) = ask(
-        primitives,
-        execution,
+    let request = SecondScreenRequest::Observe {
+        include_image: input.include_image,
+        max_nodes: VISUAL_MAX_NODES,
+        settle: true,
+    };
+    let ((facts, image), page_unread) = read_with_page(
         claim,
-        &SecondScreenRequest::Observe {
-            include_image: input.include_image,
-            max_nodes: VISUAL_MAX_NODES,
-            settle: true,
+        || ask(primitives, execution, claim, &request),
+        |(facts, _)| {
+            let screen = facts.nodes.as_deref().zip(facts.display.as_ref());
+            screen.is_some_and(|(nodes, display)| page_unread(nodes, display))
         },
     )?;
     let display = snapshot(&facts)?;
@@ -641,7 +752,7 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
     let mut nodes = facts.nodes.unwrap_or_default();
     for (index, node) in nodes.iter_mut().enumerate() {
         validate_node(node).map_err(verified_failure)?;
-        node.node_ref = Some(format!("dbnode2:{}:{index}", observation_id.as_str()));
+        node.node_ref = Some(super::node_ref(&observation_id, index));
     }
     let readable = facts
         .hierarchy_sha256
@@ -675,7 +786,10 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
             .collect(),
         image_ref: None,
         pins: 0,
-        second_screen: true,
+        second_screen: Some(SecondScreenOpening {
+            generation: display.display_generation,
+            openings: facts.openings,
+        }),
     };
     let mut result = VisualObserveResult {
         observation_id: observation_id.clone(),
@@ -727,7 +841,10 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
         };
         result.notice = Some(notice.to_owned());
     }
-    if let Some(unread) = unread.and_then(|error| unread_guidance(error.reason)) {
+    let unread = unread
+        .and_then(|error| unread_advice(error.reason))
+        .or((page_unread && input.include_nodes).then_some(PAGE_UNREAD));
+    if let Some(unread) = unread {
         result.notice = Some(match result.notice.take() {
             Some(notice) => format!("{unread} {notice}"),
             None => unread.to_owned(),
@@ -775,7 +892,7 @@ pub(super) fn scene<P: VisualPrimitivePort>(
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
     max_nodes: u32,
-) -> Result<(VisualHierarchySnapshot, i64), ExecutionFailure> {
+) -> Result<(VisualHierarchySnapshot, SecondScreenPlace), ExecutionFailure> {
     let (facts, _) = ask(
         primitives,
         execution,
@@ -786,7 +903,7 @@ pub(super) fn scene<P: VisualPrimitivePort>(
             settle: false,
         },
     )?;
-    let task_id = facts.task_id.ok_or_else(invalid_reply)?;
+    let place = facts.place()?;
     let display = snapshot(&facts)?;
     let Some(hierarchy_sha256) = facts.hierarchy_sha256 else {
         return Err(facts.unread());
@@ -798,10 +915,10 @@ pub(super) fn scene<P: VisualPrimitivePort>(
         nodes: facts.nodes.unwrap_or_default(),
         truncated: facts.truncated,
     };
-    Ok((scene, task_id))
+    Ok((scene, place))
 }
 
-/// Swipes up or down in the task and on the screen that `place` names.
+/// Swipes up or down on the page that `place` names.
 pub(super) fn swipe<P: VisualPrimitivePort>(
     primitives: &P,
     execution: &AdmittedExecution,
@@ -828,15 +945,14 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
     observations: &Arc<Mutex<VisualObservationCache>>,
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
-    expected_package: Option<&str>,
+    meant_for: SecondScreenOpening,
     step: &VisualLabelStep,
 ) -> Result<serde_json::Value, ExecutionFailure> {
-    let (scene, task_id) = scene(primitives, execution, claim, VISUAL_MAX_NODES)?;
-    let (x, y) = labelled_point(&scene, expected_package, &step.label).map_err(verified_failure)?;
-    let place = SecondScreenPlace {
-        generation: scene.display.display_generation,
-        task_id,
-    };
+    let (scene, place) = scene(primitives, execution, claim, VISUAL_MAX_NODES)?;
+    if place.opening() != meant_for {
+        return Err(refusal(OTHER_APP));
+    }
+    let (x, y) = labelled_point(&scene, None, &step.label).map_err(verified_failure)?;
     let input = label_input(step, x, y);
     let request = SecondScreenRequest::Input { place, input };
     let (facts, _) = ask(primitives, execution, claim, &request)?;
@@ -867,14 +983,14 @@ pub(super) fn interact<P: VisualPrimitivePort>(
         let display = record
             .display
             .clone()
-            .filter(|_| record.second_screen)
+            .filter(|_| record.second_screen.is_some())
             .ok_or_else(|| verified_failure(stale_reference()))?;
         Ok::<_, ExecutionFailure>((record, display))
     };
     // The observation's own screen, so that one opened again since is refused.
-    let place = |display: &VisualDisplaySnapshot, task_id: i64| SecondScreenPlace {
+    let place = |display: &VisualDisplaySnapshot, now: SecondScreenPlace| SecondScreenPlace {
         generation: display.display_generation,
-        task_id,
+        ..now
     };
     let by_observation = |id: &UuidV4| held(&|cache| cache.pin_observation(id, now_ms));
     let scene = |max_nodes: u32| scene(primitives, execution, claim, max_nodes);
@@ -884,10 +1000,10 @@ pub(super) fn interact<P: VisualPrimitivePort>(
             .node(node_ref)
             .map(VisualTargetIdentity::of)
             .ok_or_else(|| verified_failure(stale_reference()))?;
-        let (fresh, task_id) = scene(VISUAL_MAX_NODES)?;
+        let (fresh, now) = scene(VISUAL_MAX_NODES)?;
         let node = still_there(&fresh.nodes, node)
             .ok_or_else(|| verified_failure(visual_stale(STALE_TARGET)))?;
-        Ok::<_, ExecutionFailure>((display.clone(), place(&display, task_id), node))
+        Ok::<_, ExecutionFailure>((display.clone(), place(&display, now), node))
     };
     // A touch where the agent aimed it, after checking that what it aimed at is still there.
     let touch = |place_of: TouchPlace<'_>| {
@@ -911,14 +1027,10 @@ pub(super) fn interact<P: VisualPrimitivePort>(
                 let target = record.observed.as_ref().map(|observed| {
                     observed.target(aim.and_then(|(x, y)| target_at(&observed.nodes, x, y)))
                 });
-                let (fresh, task_id) = scene(target.as_ref().map_or(0, |target| target.max_nodes))?;
+                let (fresh, now) = scene(target.as_ref().map_or(0, |target| target.max_nodes))?;
                 verify_coordinate_scene(&fresh, proof, aim, target.as_ref())
                     .map_err(verified_failure)?;
-                (
-                    place(&display, task_id),
-                    input,
-                    InteractionTarget::Coordinate,
-                )
+                (place(&display, now), input, InteractionTarget::Coordinate)
             }
         };
         Ok::<_, ExecutionFailure>((SecondScreenRequest::Input { place, input }, target))
@@ -927,12 +1039,21 @@ pub(super) fn interact<P: VisualPrimitivePort>(
     let same_app = |id: &UuidV4| {
         let (record, display) = by_observation(id)?;
         let (facts, _) = ask(primitives, execution, claim, &SecondScreenRequest::Status)?;
-        let front = facts.foreground.and_then(|foreground| foreground.package);
-        if !facts.open || front != record.foreground_package {
+        let front = facts
+            .foreground
+            .as_ref()
+            .and_then(|foreground| foreground.package.clone());
+        let opening = SecondScreenOpening {
+            generation: facts.generation,
+            openings: facts.openings,
+        };
+        if !facts.open
+            || front != record.foreground_package
+            || record.second_screen != Some(opening)
+        {
             return Err(verified_failure(visual_stale(STALE_WINDOW)));
         }
-        let task_id = facts.task_id.ok_or_else(invalid_reply)?;
-        Ok::<_, ExecutionFailure>(place(&display, task_id))
+        Ok::<_, ExecutionFailure>(place(&display, facts.place()?))
     };
     let (request, target) = match (touch_place(input), input) {
         (Some(place), _) => touch(place)?,

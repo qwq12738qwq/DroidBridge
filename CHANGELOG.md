@@ -1,5 +1,104 @@
 # Changelog / 更新日志
 
+## 0.9.6
+
+New
+- Agents can install apps that come as .xapk, .apks or .apkm, with the data files an .xapk brings.
+- Agents see the version of an app as you know it, such as 159.0.8154.109, when they install it or look it up.
+- You can change the port DroidBridge listens on, in Settings.
+
+Changed
+- "To main screen" in the small window now gives you the app for good, with no "Done" to press, and the agent is told so.
+- After "End", you can go on in the chat right away: the agent is refused only once.
+- The hints on the ChatGPT page say that your Dot uses the same connection.
+- The "in use" sign on the main screen no longer shows when an agent only looks at the screen.
+- That sign and the small window go 10 seconds after the agent's last step. The small window comes back with the next one, where you left it.
+- The Activity page lists the same as Home, running tasks included, and clearing it clears both.
+- The switches for stopping an agent and for the small window are now under Settings > Operation preferences.
+
+Fixed
+- When the screen changed before an agent could tap, it now gets the new screen at once. Longer tasks in Gemini no longer run out of steps so easily.
+- Home no longer says "Ready to use" while a connection that is on needs your attention.
+- Home and other pages no longer show "Error" for a moment after the App is opened.
+- Agents that ask you for a client ID, as the Muse app can, now connect with any ID you enter, such as 1.
+- The message for Muse now avoids an error 403 from Cloudflare, and points to the new "Common errors" section of the README when something fails.
+- An app you had open stays open when you press Done on an agent's last step, and long requests are no longer cut off in the small window.
+- Opening the app an agent works in from your home screen always hands it to you.
+- Root edition: opening Diagnostics while the backend is not running no longer closes the App, and the export works then too.
+- The button for the ChatGPT plugins page opens the browser, not the ChatGPT app.
+- Scrolling is smoother, most of all on Home and Settings, and an open App at rest no longer uses the battery for a hidden animation.
+- Moving between pages is smoother right after the App is opened, and in the root edition right after an update.
+
+## 0.9.5
+
+New
+- Home shows everything agents did, newest first and as it happens.
+- The approved agents of a remote connection show how they connect, such as Tailscale Funnel or Cloudflare Tunnel.
+- The small window of the second screen can start collapsed at the side of the screen. It still opens when the agent needs you.
+- The ChatGPT connection is now called "ChatGPT (dot) official tunnel", as your dot uses it too, and its guide follows the new steps in ChatGPT.
+- Agents that wait for a running task get the answer when it ends, instead of asking again and again.
+- The "in use" sign on the main screen goes 1 minute after the agent's last step, an unused second screen after 2.
+- Root edition: when your Cloudflare route does not lead to this phone, the remote connection says so and shows the address to enter.
+- Root edition: when an updated version does not start, the previous one comes back by itself.
+
+Fixed
+- Root edition: a remote connection through Cloudflare reconnects by itself after a VPN app such as Clash restarted.
+- Root edition: typing Chinese and similar text gives back what you had copied.
+- After an update or a sudden end of the App, commands could be refused until the phone was restarted.
+- End stops only the agent it names, not others that work at the same time.
+- An agent no longer types or taps on a second screen page that has changed since it looked.
+- Automations no longer start on DroidBridge's own notifications, and "Run now" shows the run it started.
+- An archive no longer contains itself, and undoing a failed copy never deletes other files.
+- Result files left behind by a sudden end are removed at the next start.
+
+Gemini may ask for your permission again after this update, because the tool descriptions changed.
+
+## 0.9.4
+
+### English
+Everything here came from letting small models do everyday tasks through DroidBridge alone. Both editions, unless noted.
+
+New
+- Agents find an app by the name on its icon, install an APK, send you a notification, and see the battery level.
+- An app left open in the background opens on the second screen right away, and goes back afterwards. The app in front of you is still not taken.
+- Agents scroll to a text in one step, and follow a running download or command.
+- Automations can open a web address, send a notification, and run only by hand. They show the next run, and which step failed and why.
+- Missing folders are created when an agent saves, copies, moves, downloads or unpacks a file.
+- Fewer retries: a refused value is answered with the range that is allowed, and keys go by name, such as back or enter.
+
+Fixed
+- An agent on the main screen no longer gets the small window in its pictures, and its taps reach the app underneath.
+- Two agents sharing the second screen: a tap by a button's text is refused once the other agent has opened an app there, instead of pressing the same text in the wrong app.
+- Web pages are read completely the first time. When a page still shows nothing, the agent is told so.
+- Long text is read page by page without broken characters, which mostly affected Chinese and Japanese. Command output too long for one answer can now be read in full.
+- App edition with Shizuku: commands run as shell have the same network and system access as in adb shell.
+- App edition without Shizuku: agents are told what is missing and what to ask you to turn on, when they read the screen, list apps, or open an app that does not exist.
+- A wrong or outdated reference to a control is reported as such, no longer as a missing permission.
+- Agents know that starting an automation does not mean it succeeded, and where to look up the result.
+- Root edition: a packet capture saved to a folder that does not exist is no longer lost.
+
+### 中文
+本次改动均来自让小模型只凭 DroidBridge 完成日常任务的测试。未注明的两版均适用。
+
+新增
+- 智能体可按图标下的名称查找应用、安装 APK、向你发送通知，并查看电量。
+- 留在后台的应用可直接在副屏打开，用完归还；你正在前台使用的应用仍不会被占用。
+- 智能体可一步滚动到指定文字，并可跟进下载和命令的进度。
+- 自动化可打开网址、发送通知，并可设为仅手动运行；会显示下次运行时间，以及失败的步骤和原因。
+- 智能体保存、复制、移动、下载或解压文件时，自动创建缺少的文件夹。
+- 减少重试：数值超出范围时告知允许的范围；按键可直接用名称，如 back、enter。
+
+修复
+- 智能体操作主屏时，截图中不再出现小窗，点击也能到达小窗下方的应用。
+- 两个智能体共用副屏时，若对方已打开其他应用，按文字点击会被拒绝，不再误点其他应用中的同名按钮。
+- 首次读取网页即可获得完整内容；页面仍无内容时会告知智能体。
+- 分页读取长文本不再出现残缺字符（主要影响中文和日文）；过长的命令输出现可完整读取。
+- 免 Root 版（使用 Shizuku）：以 shell 身份执行的命令，网络和系统访问范围与 adb shell 一致。
+- 免 Root 版（未使用 Shizuku）：读取屏幕、列出应用或打开不存在的应用时，智能体会得知缺少哪项权限，以及应请你开启什么。
+- 控件编号错误或已过期时如实说明，不再误报为缺少权限。
+- 智能体会得知启动自动化不等于执行成功，以及在何处查看结果。
+- Root 版：抓包保存到不存在的文件夹时，结果不再丢失。
+
 ## 0.9.3
 
 ### English

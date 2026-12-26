@@ -188,6 +188,7 @@ struct PortState {
     framework_visible: Vec<String>,
     clipboard: Option<Result<Option<String>, ErrorCode>>,
     notifications: Vec<AndroidNotificationRecord>,
+    launcher: runtime::LauncherFacts,
     dismissed: Vec<AndroidNotificationIdentity>,
     invoked: Vec<(AndroidNotificationIdentity, u8, Option<String>)>,
     shown: Option<contract::ComponentName>,
@@ -251,6 +252,7 @@ impl AndroidPrimitivePort for FixturePort {
         Ok(if visible {
             FrameworkPackageInspection::Visible(PackageFact {
                 package_name: package_name.to_owned(),
+                name: None,
                 version_name: Some("1.0".to_owned()),
                 version_code: Some(1),
                 enabled: Some(true),
@@ -277,6 +279,75 @@ impl AndroidPrimitivePort for FixturePort {
                 .cloned()
                 .collect()
         }))
+    }
+
+    fn launcher_facts(
+        &self,
+        execution: &AdmittedExecution,
+        _claim: &LocalExecutionClaim,
+    ) -> Result<runtime::LauncherFacts, ExecutionFailure> {
+        self.record(execution, "names");
+        Ok(self.with(|state| state.launcher.clone()))
+    }
+
+    fn install(
+        &self,
+        execution: &AdmittedExecution,
+        path: &str,
+        _claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        self.record(execution, "install");
+        if path.ends_with("no-room.xapk") {
+            return runtime::install_outcome(Some(47), "Success").map_err(|error| {
+                ExecutionFailure {
+                    error,
+                    cleanup_verified: true,
+                }
+            });
+        }
+        if path.ends_with("refused.apk") {
+            return runtime::install_outcome(
+                Some(1),
+                "Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected]",
+            )
+            .map_err(|error| ExecutionFailure {
+                error,
+                cleanup_verified: true,
+            });
+        }
+        self.with(|state| {
+            if path.ends_with("again.apk") {
+                // The same version again, so that only its place changes.
+                for record in &mut state.inventory {
+                    if record.package_name == "com.example.new" {
+                        record.code_path.push_str(".2");
+                    }
+                }
+            } else {
+                state.inventory.push(package("com.example.new", 7, false));
+                state
+                    .launcher
+                    .versions
+                    .insert("com.example.new".to_owned(), "7.1".to_owned());
+            }
+            if path.ends_with("crowded.apk") {
+                state
+                    .inventory
+                    .push(package("com.example.meanwhile", 1, false));
+            }
+        });
+        Ok(())
+    }
+
+    fn notification_post(
+        &self,
+        execution: &AdmittedExecution,
+        _title: &str,
+        _text: &str,
+        _claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        self.record(execution, "notification_post");
+        Ok(())
     }
 
     fn force_stop(
@@ -452,6 +523,7 @@ fn package(name: &str, version_code: u64, system: bool) -> PrivilegedPackageReco
         package_name: name.to_owned(),
         version_code,
         system,
+        code_path: format!("/data/app/{name}/base.apk"),
     }
 }
 
@@ -555,7 +627,7 @@ async fn i8_android_g01_package_list_pages_the_complete_privileged_inventory() {
     assert!(
         port.calls()
             .iter()
-            .all(|call| *call == (ProviderToken::Shizuku, "inventory"))
+            .all(|(_, call)| ["inventory", "names"].contains(call))
     );
 }
 
@@ -683,6 +755,7 @@ async fn i8_android_g03_package_launch_works_without_broad_package_visibility() 
         vec![
             (ProviderToken::AppFramework, "framework_inspect"),
             (ProviderToken::Shizuku, "inventory"),
+            (ProviderToken::AppFramework, "names"),
             (ProviderToken::AppFramework, "framework_inspect"),
             (ProviderToken::Shizuku, "inventory"),
         ]
@@ -1213,4 +1286,113 @@ async fn i8_android_g09_each_magisk_family_routes_independently_of_a_failed_sibl
         port.calls(),
         vec![(ProviderToken::MagiskFramework, "launch")]
     );
+}
+
+#[tokio::test]
+async fn i8_android_an_app_is_found_by_either_of_its_names() {
+    for facts in [Facts::apk(), Facts::magisk()] {
+        let (core, port, _) = fixture_core(facts);
+        port.with(|state| {
+            state.inventory = vec![
+                package("com.example.calc", 1, true),
+                package("com.example.notes", 2, false),
+            ];
+            state.launcher.names = [(
+                "com.example.calc".to_owned(),
+                vec!["计算器".to_owned(), "Calculator".to_owned()],
+            )]
+            .into();
+            state.launcher.versions = [("com.example.calc".to_owned(), "15.0.2".to_owned())].into();
+        });
+        for (id, query) in [(90, "计算"), (91, "calculator"), (92, "example.calc")] {
+            let found = submit(
+                &core,
+                id,
+                "package",
+                json!({"operation": "list", "query": query}),
+                NOW_MS,
+            )
+            .await;
+            assert_eq!(
+                success(&found)["packages"],
+                json!([{"package_name": "com.example.calc", "name": "计算器",
+                    "version_name": "15.0.2", "version_code": 1, "system": true}])
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn i8_android_an_install_tells_what_is_installed_or_why_not() {
+    for facts in [Facts::apk(), Facts::magisk()] {
+        let (core, port, _) = fixture_core(facts);
+        let install = |id, path: &'static str| {
+            submit(
+                &core,
+                id,
+                "package",
+                json!({"operation": "install", "path": path}),
+                NOW_MS,
+            )
+        };
+        let installed = install(93, "/sdcard/Download/new.apk").await;
+        assert_eq!(success(&installed)["installed"], true);
+        assert_eq!(
+            success(&installed)["package"]["package_name"],
+            "com.example.new"
+        );
+        assert_eq!(success(&installed)["package"]["version_name"], "7.1");
+        assert_eq!(
+            success(&install(96, "/sdcard/Download/again.apk").await)["package"]["package_name"],
+            "com.example.new"
+        );
+        let refused = install(94, "/sdcard/Download/refused.apk").await;
+        assert_eq!(error_code(&refused), "INVALID_ARGUMENT", "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("INSTALL_FAILED_VERSION_DOWNGRADE"),
+            "{refused}"
+        );
+        let partly = install(98, "/sdcard/Download/no-room.xapk").await;
+        assert_eq!(error_code(&partly), "IO_ERROR", "{partly}");
+        assert!(
+            partly.to_string().contains("not its data files"),
+            "{partly}"
+        );
+        assert_eq!(
+            error_code(&install(95, "new.apk").await),
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            port.calls()
+                .iter()
+                .filter(|(_, call)| *call == "install")
+                .count(),
+            4
+        );
+        // Two apps changed, so which one this APK was is not known.
+        let crowded = install(97, "/sdcard/Download/crowded.apk").await;
+        assert_eq!(success(&crowded)["installed"], true);
+        assert!(success(&crowded)["package"].is_null(), "{crowded}");
+    }
+}
+
+#[tokio::test]
+async fn i8_android_a_notification_is_sent_in_both_editions() {
+    for facts in [Facts::apk(), Facts::magisk()] {
+        let (core, port, _) = fixture_core(facts);
+        let post = |id, title: &'static str| {
+            submit(
+                &core,
+                id,
+                "notification",
+                json!({"operation": "post", "title": title, "text": "Download finished"}),
+                NOW_MS,
+            )
+        };
+        assert_eq!(success(&post(96, "Done").await)["posted"], true);
+        assert_eq!(error_code(&post(97, " ").await), "INVALID_ARGUMENT");
+        assert_eq!(port.calls().last().unwrap().1, "notification_post");
+    }
 }

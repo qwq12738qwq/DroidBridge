@@ -86,7 +86,7 @@ impl McpHost for RecordingHost {
             if state.query_replies.is_empty() {
                 return Err(DomainError::new(
                     contract::ErrorCode::IoError,
-                    "companion unavailable",
+                    "artifact store unavailable",
                 ));
             }
             let (payload, bytes) = state.query_replies.remove(0);
@@ -758,9 +758,9 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "params.arguments.input.command",
             concat!(
                 "required; takes command (string), run_as (app|shell|root), ",
-                "optional as_task (boolean), optional cwd (string), ",
-                "optional max_output_bytes (integer 1024..1048576), optional stdin (string), ",
-                "optional timeout_ms (integer 1000..3600000)"
+                "optional as_task (boolean, default false), optional cwd (string), ",
+                "optional max_output_bytes (integer 1024..1048576, default 65536), optional stdin (string), ",
+                "optional timeout_ms (integer 1000..3600000, default 30000)"
             ),
         ),
         (
@@ -824,7 +824,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "task_control",
             json!({"action": "get", "input": {"task_id": "not-a-task"}}),
             "params.arguments.input.task_id",
-            "expected a UUIDv4",
+            "expected a whole UUIDv4 as an earlier answer gave it",
         ),
         (
             "filesystem",
@@ -1103,6 +1103,44 @@ async fn i10_g07_visual_image_is_returned_inline_with_its_structured_reference()
         called["result"]["structuredContent"]["image_ref"],
         image_uri
     );
+}
+
+#[tokio::test]
+async fn i10_mcp_a_refusal_shows_the_model_the_screen_that_came_with_it() {
+    let (facade, host) = facade();
+    let id = "018f47f2-26a8-4f26-8a65-728feb0e8461";
+    host.reply_submit(json!({
+        "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "error",
+        "error": {"code": "STALE_REFERENCE", "operation": "visual.interact", "retryable": true,
+            "details": {"reason": "second screen target changed"}},
+        "observation": {
+            "observation_id": id, "observed_at": "2026-12-26T00:00:00.000Z", "screen": "second",
+            "display": {"width": 1080, "height": 2400, "rotation": 0, "density_dpi": 420},
+            "nodes": [{"node_ref": "018f47f2:0", "text": "Pay",
+                "bounds": {"left": 0, "top": 0, "right": 10, "bottom": 10}}],
+            "interact": {"coordinate": true, "ttl_ms": 300_000},
+        },
+    }));
+    let call = tool_call(
+        "visual",
+        json!({"action": "interact", "input": {
+            "operation": "tap", "target": "node", "node_ref": "018f47f2:3", "observe": true}}),
+    );
+    let refused = json_body(&facade.handle(call, TOKEN).await);
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let error = &refused["result"]["structuredContent"];
+    // The screen stands in the message, so the error keeps the shape its schema promises.
+    assert_eq!(
+        error.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["code", "details", "message", "operation", "retryable"]
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("without observing again"), "{message}");
+    assert!(
+        message.contains(&format!("observation_id: {id}")),
+        "{message}"
+    );
+    assert!(message.contains("018f47f2:0 View \"Pay\""), "{message}");
 }
 
 #[tokio::test]
@@ -1518,4 +1556,69 @@ async fn i10_tool_call_replies_name_their_request_and_stage() {
         structured.as_object().unwrap().keys().collect::<Vec<_>>(),
         ["code", "message", "operation", "retryable"]
     );
+}
+
+#[tokio::test]
+async fn i10_a_value_the_runtime_refuses_is_answered_with_what_the_field_takes() {
+    let (facade, host) = facade();
+    host.0.lock().unwrap().submit_reply = Some(Ok(json!({
+        "outcome": "error",
+        "error": {"code": "INVALID_ARGUMENT", "operation": "visual.read_list", "retryable": false}
+    })));
+    let refused = json_body(
+        &facade
+            .handle(
+                tool_call(
+                    "visual",
+                    json!({"action": "read_list", "input": {
+                        "observation_id": "11111111-1111-4111-8111-111111111111", "max_pages": 900}}),
+                ),
+                TOKEN,
+            )
+            .await,
+    );
+    let message = refused["result"]["structuredContent"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.starts_with("input.max_pages: expected integer 1.."),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn i10_what_stands_in_the_way_is_answered_with_the_field_that_goes_on() {
+    let (facade, host) = facade();
+    for (code, input, field) in [
+        (
+            "NOT_EMPTY",
+            json!({"operation": "delete", "target": {"type": "path", "value": "/a"}}),
+            "recursive=true",
+        ),
+        (
+            "NOT_FOUND",
+            json!({"operation": "mkdir", "target": {"type": "path", "value": "/a/b"}}),
+            "parents=true",
+        ),
+        (
+            "ALREADY_EXISTS",
+            json!({"operation": "move",
+            "source": {"type": "path", "value": "/a"}, "destination": {"type": "path", "value": "/b"}}),
+            "overwrite=true",
+        ),
+    ] {
+        host.0.lock().unwrap().submit_reply = Some(Ok(json!({
+            "outcome": "error",
+            "error": {"code": code, "operation": "filesystem.manage", "retryable": false}
+        })));
+        let refused = json_body(
+            &facade
+                .handle(
+                    tool_call("filesystem", json!({"action": "manage", "input": input})),
+                    TOKEN,
+                )
+                .await,
+        );
+        assert!(refused.to_string().contains(field), "{refused}");
+    }
 }

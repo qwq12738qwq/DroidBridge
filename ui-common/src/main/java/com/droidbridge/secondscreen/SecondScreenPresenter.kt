@@ -6,9 +6,12 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -20,6 +23,7 @@ import kotlinx.serialization.json.put
 class SecondScreenPresenter(
     context: Context,
     private val scope: CoroutineScope,
+    windows: MainScreenWindows,
     private val windowAllowed: () -> Boolean,
 ) {
     /** The way to one host; a later one has a higher [session]. */
@@ -29,9 +33,11 @@ class SecondScreenPresenter(
         fun frame(afterFrame: Long): Bundle
     }
 
-    private val window = SecondScreenWindow(context, scope, SecondScreenNotice(context))
+    private val window = SecondScreenWindow(context, scope, SecondScreenNotice(context), windows)
+    private val losses = SecondScreenLosses()
 
     suspend fun execute(link: Link, request: JsonObject): SecondScreenReply {
+        if (losses.report(request["operation"]?.jsonPrimitive?.contentOrNull)) return LOST
         val windowMissing = request["operation"] == OPEN && !windowAllowed()
         val answer = link.call(if (windowMissing) step("status") else request)
         // A phone that cannot have a second screen says so before the user is sent to settings for it.
@@ -56,7 +62,10 @@ class SecondScreenPresenter(
     }
 
     /** The session is gone, and with it the second screen or at least the user's view of it. */
-    fun onSessionLost(session: Long) = window.onSessionLost(session)
+    fun onSessionLost(session: Long) {
+        losses.onSessionLost(session)
+        window.onSessionLost(session)
+    }
 
     private fun refused(facts: JsonObject) = JsonObject(facts + ("refused" to JsonPrimitive("WINDOW_NOT_ALLOWED")))
 
@@ -68,6 +77,7 @@ class SecondScreenPresenter(
     }
 
     private suspend fun present(link: Link, facts: JsonObject) {
+        losses.onAnswer(link.session, facts)
         window.show(
             SecondScreenWindow.Answer(link.session, facts["answer"]?.jsonPrimitive?.longOrNull ?: 0),
             SecondScreenWindow.State.of(facts),
@@ -75,16 +85,17 @@ class SecondScreenPresenter(
                 override fun frame(afterFrame: Long) = link.frame(afterFrame)
 
                 override fun act(operation: String) {
-                    scope.launch { perform(operation) }
+                    scope.launch { perform(operation, facts["task_id"]) }
                 }
 
-                override suspend fun refresh() = perform("status")
+                override suspend fun refresh() = perform("status", task = null)
 
-                private suspend fun perform(operation: String) {
+                /** [task] is the one the user saw when they pressed. */
+                private suspend fun perform(operation: String, task: JsonElement?) {
                     try {
-                        val facts = link.call(step(operation)).facts
+                        val answered = link.call(step(operation, task)).facts
                         try {
-                            present(link, facts)
+                            present(link, answered)
                         } catch (error: RuntimeException) {
                             if (error is CancellationException) throw error
                             closeUnseen(link, error)
@@ -98,10 +109,58 @@ class SecondScreenPresenter(
         )
     }
 
-    private fun step(name: String) = buildJsonObject { put("operation", name) }
+    private fun step(name: String, task: JsonElement? = null) = buildJsonObject {
+        put("operation", name)
+        task?.let { put("task_id", it) }
+    }
+
+    companion object {
+        private const val LOG_TAG = "DroidBridgeSecondScreen"
+        private val OPEN = JsonPrimitive("open")
+
+        /** The host's process ended, and its display with it. */
+        val LOST = SecondScreenReply(
+            buildJsonObject {
+                put("open", false)
+                put("refused", "SCREEN_LOST")
+            },
+            image = null,
+        )
+    }
+}
+
+/** Whether a second screen ended with its session since an agent last heard of it. */
+class SecondScreenLosses {
+    private var openIn: Long? = null
+    private var latest = 0L
+    private var untold = false
+
+    @Synchronized
+    fun onAnswer(session: Long, facts: JsonObject) {
+        // A late answer of a session before says nothing of the one that followed.
+        if (session < latest) return
+        latest = session
+        openIn = session.takeIf { facts["open"]?.jsonPrimitive?.booleanOrNull == true }
+        if (facts["refused"] == SecondScreenPresenter.LOST.facts["refused"]) untold = false
+    }
+
+    @Synchronized
+    fun onSessionLost(session: Long) {
+        if (openIn != session) return
+        openIn = null
+        untold = true
+    }
+
+    /** Whether [operation] is answered with the loss, which is told once. Opening an app starts anew. */
+    @Synchronized
+    fun report(operation: String?): Boolean {
+        if (operation in QUIET || !untold) return false
+        untold = false
+        return operation != "open"
+    }
 
     private companion object {
-        const val LOG_TAG = "DroidBridgeSecondScreen"
-        val OPEN = JsonPrimitive("open")
+        /** Steps no agent asked for. */
+        val QUIET = setOf("status", "take_stop")
     }
 }

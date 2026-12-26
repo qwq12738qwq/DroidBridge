@@ -58,7 +58,6 @@ import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.product.deviceName
-import com.droidbridge.ui.product.mcp.CHATGPT_DEVELOPER_SETTINGS_URL
 import com.droidbridge.ui.product.mcp.CHATGPT_PLUGINS_URL
 import com.droidbridge.ui.product.mcp.OPENAI_API_KEYS_URL
 import com.droidbridge.ui.product.mcp.OPENAI_TUNNELS_URL
@@ -113,13 +112,10 @@ class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
 
     /** [complete] says whether the credentials were saved, which a tunnel that then fails to start keeps. */
     fun configureAndEnable(tunnelId: String, apiKey: String, complete: (Boolean) -> Unit) = change {
-        val reply = answer { client.configureTunnel(tunnelId, apiKey) }
-        val configured = reply?.let(TunnelSettingsReplies::settings)
-        val connected = if (configured == null || configured.enabled) {
-            configured
-        } else {
-            answer { client.setTunnelEnabled(true) }?.let(TunnelSettingsReplies::settings)
-        }
+        val saved = answer { client.configureTunnel(tunnelId, apiKey) }
+        val configured = saved?.let(TunnelSettingsReplies::settings)
+        val reply = if (configured == null || configured.enabled) saved else answer { client.setTunnelEnabled(true) }
+        val connected = reply?.let(TunnelSettingsReplies::settings)
         settle(reply, connected ?: configured, done = connected != null)
         complete(configured != null)
     }
@@ -149,7 +145,7 @@ class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
             unread = reply == null,
             loading = false,
             failed = !done,
-            error = if (settings == null) reply?.let(TunnelSettingsReplies::error) else null,
+            error = if (done) null else reply?.let(TunnelSettingsReplies::error),
         )
     }
 }
@@ -159,6 +155,7 @@ class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
 fun TunnelRoute(
     viewModel: TunnelViewModel,
     runtimeReady: Boolean,
+    runtimeUnavailable: Boolean,
     notificationsUnavailable: Boolean,
     shouldRequestNotifications: () -> Boolean,
     done: () -> Unit,
@@ -174,7 +171,6 @@ fun TunnelRoute(
     var confirmClear by remember { mutableStateOf(false) }
     var pendingConnect by remember { mutableStateOf<Pair<String, String>?>(null) }
     var enforceFirstSetupOrder by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var openedDeveloperSettings by rememberSaveable { mutableStateOf(false) }
     var pluginConfirmed by rememberSaveable { mutableStateOf(false) }
     var connectedOnce by rememberSaveable { mutableStateOf(false) }
     var confirmPlugin by remember { mutableStateOf(false) }
@@ -202,8 +198,7 @@ fun TunnelRoute(
         isTunnelPluginCreationReady(runtimeReady && !state.unread, it.state)
     } == true
     val orderedSetup = enforceFirstSetupOrder != false
-    val developerSettingsEnabled = isTunnelStepActionEnabled(orderedSetup, creationReady)
-    val createPluginEnabled = isTunnelStepActionEnabled(orderedSetup, creationReady && openedDeveloperSettings)
+    val createPluginEnabled = isTunnelStepActionEnabled(orderedSetup, creationReady)
     // A first configuration is shown one step at a time: the plugin once the tunnel is connected,
     // the first call once the plugin is confirmed. Setup and a first configuration finish only on a
     // call ChatGPT actually made.
@@ -221,7 +216,7 @@ fun TunnelRoute(
         modifier = Modifier.testTag("route:TunnelSetup"),
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.tunnel_title)) },
+                title = { Text(stringResource(R.string.mcp_chatgpt_connection)) },
                 navigationIcon = {
                     BackButton("route:TunnelSetup", back)
                 },
@@ -433,7 +428,11 @@ fun TunnelRoute(
                     TunnelStatusRow(
                         R.string.tunnel_status_runtime,
                         R.drawable.ic_monitor_heart,
-                        if (runtimeReady) R.string.state_ready else R.string.state_starting,
+                        when {
+                            runtimeReady -> R.string.state_ready
+                            runtimeUnavailable -> R.string.state_unavailable
+                            else -> R.string.state_starting
+                        },
                         "tunnel:status:runtime",
                     )
                     TunnelStatusRow(
@@ -445,31 +444,6 @@ fun TunnelRoute(
                     )
                 } }
                 if (pluginStepVisible) {
-                    if (orderedSetup) item { StepTitle(R.string.tunnel_step_developer_mode, "tunnel:step:developer_mode") }
-                    item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (!orderedSetup) {
-                                Text(
-                                    stringResource(R.string.tunnel_developer_mode_title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = 16.dp, top = 16.dp),
-                                )
-                            }
-                            Text(stringResource(R.string.tunnel_developer_mode_instructions))
-                            Button(
-                                onClick = {
-                                    openedDeveloperSettings = true
-                                    context.openWebPage(CHATGPT_DEVELOPER_SETTINGS_URL)
-                                },
-                                enabled = developerSettingsEnabled,
-                                modifier = Modifier.fillMaxWidth().testTag("tunnel:open_developer_settings"),
-                            ) { Text(stringResource(R.string.tunnel_open_developer_settings)) }
-                        }
-                    }
                     if (orderedSetup) item { StepTitle(R.string.tunnel_step_plugin, "tunnel:step:plugin") }
                     item {
                         Column(
@@ -631,6 +605,7 @@ private fun tunnelReadinessLabel(settings: TunnelSettingsView): Int = when {
 private fun tunnelReason(reason: String?): Int? = when (reason) {
     "FGS_START_REJECTED" -> R.string.reason_fgs_start_rejected
     "CREDENTIALS_UNAVAILABLE" -> R.string.reason_tunnel_credentials_unavailable
+    "SETTING_NOT_SAVED" -> R.string.reason_setting_not_saved
     "TUNNEL_RUNTIME_FAILED" -> R.string.reason_tunnel_runtime_failed
     else -> null
 }
@@ -707,8 +682,18 @@ internal fun ExternalLinkRow(
     }
 }
 
+/**
+ * Opens a page in the default browser, also when an installed app takes its address: the ChatGPT app
+ * takes the plugins page and cannot add a server there. Without a browser the tap has no effect.
+ */
 internal fun android.content.Context.openWebPage(url: String) {
-    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    val page = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    page.selector = Intent(Intent.ACTION_VIEW, Uri.fromParts("http", "", null))
+        .addCategory(Intent.CATEGORY_BROWSABLE)
+    try {
+        startActivity(page)
+    } catch (_: android.content.ActivityNotFoundException) {
+    }
 }
 
 internal fun android.content.Context.copyText(value: String) {

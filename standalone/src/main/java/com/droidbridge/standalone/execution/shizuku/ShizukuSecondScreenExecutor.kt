@@ -3,6 +3,7 @@ package com.droidbridge.standalone.execution.shizuku
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.secondscreen.SecondScreenPresenter
 import com.droidbridge.secondscreen.SecondScreenReply
 import com.droidbridge.standalone.execution.android.AndroidExecutionRequest
@@ -22,9 +23,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** Forwards second screen steps to the host in the Shizuku user service. */
-internal class ShizukuSecondScreenExecutor(context: Context, scope: CoroutineScope) {
+internal class ShizukuSecondScreenExecutor(context: Context, scope: CoroutineScope, windows: MainScreenWindows) {
     private val presenter =
-        SecondScreenPresenter(context, scope, windowAllowed = { Settings.canDrawOverlays(context) })
+        SecondScreenPresenter(context, scope, windows, windowAllowed = { Settings.canDrawOverlays(context) })
 
     suspend fun execute(candidate: ShizukuSessionLease, request: AndroidExecutionRequest): AndroidExecutionResult {
         if (request.descriptors.isNotEmpty()) throw ShizukuExecutionException("INVALID_ARGUMENT")
@@ -60,10 +61,12 @@ internal class ShizukuSecondScreenExecutor(context: Context, scope: CoroutineSco
                     reply.await()
                 }
             } catch (_: android.os.RemoteException) {
+                if (!lease.remote.asBinder().isBinderAlive) return@withContext SecondScreenPresenter.LOST
                 throw ShizukuExecutionException("STALE_AUTHORITY")
             } catch (_: SecurityException) {
                 throw ShizukuExecutionException("STALE_AUTHORITY")
             } catch (_: IOException) {
+                if (!lease.remote.asBinder().isBinderAlive) return@withContext SecondScreenPresenter.LOST
                 throw ShizukuExecutionException("IO_ERROR")
             }
         }

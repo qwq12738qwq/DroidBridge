@@ -2,6 +2,7 @@ package com.droidbridge.ui
 
 import com.droidbridge.ui.product.mcp.McpSetupPrompt
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
+import com.droidbridge.ui.product.mcp.chosenPort
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -61,6 +62,8 @@ class I11_McpSetupPromptTest {
         assertNull(McpSetupPrompt.compose(template, "http://127.0.0.1/mcp", "tok"))
         assertNull(McpSetupPrompt.compose(template, "not a uri", "tok"))
         assertNull(McpSetupPrompt.compose(template, "http://127.0.0.1:8766/mcp", ""))
+        assertEquals(9000, chosenPort("9000"))
+        for (refused in listOf("", "80", "65536", "99999")) assertNull(chosenPort(refused))
     }
 
     @Test

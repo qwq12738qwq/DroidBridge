@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.ParcelFileDescriptor
 import com.droidbridge.secondscreen.MainScreenNotice
+import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.execution.android.AndroidConnectivityAccess
 import com.droidbridge.standalone.execution.android.AndroidExecutionBridge
@@ -32,6 +33,9 @@ import com.droidbridge.standalone.execution.android.VisualFrameworkAdapter
 import com.droidbridge.standalone.execution.android.VisualSceneActivity
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 internal class RuntimeProcessGraph(application: Application) {
     val hostController: RuntimeHostController
@@ -44,8 +48,11 @@ internal class RuntimeProcessGraph(application: Application) {
     /** While Android has it connected. */
     @Volatile
     var accessibilityService: DroidBridgeAccessibilityService? = null
-    val mainScreenNotice =
-        MainScreenNotice(application, MainScreenStopReceiver::class.java, service = { accessibilityService })
+    val mainScreenWindows = MainScreenWindows(CoroutineScope(SupervisorJob() + Dispatchers.Default))
+    private val mainScreenNotice =
+        MainScreenNotice(
+            application, MainScreenStopReceiver::class.java, mainScreenWindows, service = { accessibilityService },
+        )
     private val shizukuVolumeDown = AtomicReference<(() -> ParcelFileDescriptor?)?>(null)
     val volumeStop =
         VolumeStop({ accessibilityService }, { shizukuVolumeDown.get()?.invoke() }, ::stopMainScreenAgent)
@@ -117,7 +124,7 @@ internal class RuntimeProcessGraph(application: Application) {
             { androidExecutionRegistry.executor(ACCESSIBILITY_KEY) },
         )
         NativeAndroidExecutionDispatcher.install(androidExecutionRegistry)
-        NativeAndroidExecutionDispatcher.installMainScreenStop(mainScreenNotice, volumeStop)
+        NativeAndroidExecutionDispatcher.installMainScreen(mainScreenNotice, mainScreenWindows, volumeStop)
         hostController.setFrameworkReadySink { generation ->
             check(
                 androidExecutionRegistry.register(
@@ -127,7 +134,6 @@ internal class RuntimeProcessGraph(application: Application) {
                         reason = null,
                         sourceGeneration = generation,
                         executor = framework,
-                        primitives = ROUTED_PRIMITIVES,
                     ),
                 ),
             )
@@ -167,32 +173,6 @@ internal class RuntimeProcessGraph(application: Application) {
         const val DEBUG_PACKAGE_SUFFIX = ".debug"
         const val MCP_STABLE_PORT = 8765
         const val MCP_DEBUG_PORT = 18765
-        val ROUTED_PRIMITIVES = setOf(
-            AndroidPrimitive.ContentInspect,
-            AndroidPrimitive.ContentOpenRead,
-            AndroidPrimitive.AndroidNetworkSnapshot,
-            AndroidPrimitive.NetworkDefaultSubscribe,
-            AndroidPrimitive.NetworkDefaultUnsubscribe,
-            AndroidPrimitive.AlarmSchedule,
-            AndroidPrimitive.AlarmCancel,
-            AndroidPrimitive.VisualDisplaySnapshot,
-            AndroidPrimitive.AccessibilityObserve,
-            AndroidPrimitive.AccessibilityNodeAction,
-            AndroidPrimitive.AccessibilityGesture,
-            AndroidPrimitive.AccessibilityText,
-            AndroidPrimitive.AccessibilityKey,
-            AndroidPrimitive.VisualImageTransform,
-            AndroidPrimitive.PackageInspect,
-            AndroidPrimitive.LaunchActivity,
-            AndroidPrimitive.IntentStart,
-            AndroidPrimitive.ClipboardRead,
-            AndroidPrimitive.ClipboardWrite,
-            AndroidPrimitive.ClipboardClear,
-            AndroidPrimitive.AppProcessStart,
-            AndroidPrimitive.AppProcessCancel,
-            AndroidPrimitive.ShizukuProcessStart,
-            AndroidPrimitive.ShizukuProcessCancel,
-        )
     }
 }
 
@@ -244,6 +224,9 @@ private class RoutedAndroidExecution(
             AndroidPrimitive.ClipboardRead,
             AndroidPrimitive.ClipboardWrite,
             AndroidPrimitive.ClipboardClear,
+            AndroidPrimitive.NotificationPost,
+            AndroidPrimitive.LauncherFacts,
+            AndroidPrimitive.BatteryStatus,
             -> motherTool.execute(request)
             AndroidPrimitive.AppProcessStart,
             AndroidPrimitive.AppProcessCancel,

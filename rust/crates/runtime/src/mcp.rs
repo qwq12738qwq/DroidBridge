@@ -6,6 +6,7 @@ use crate::{
     PortFuture,
     activity_log::{self, ActivityLog, ActivityOutcome},
     command::new_uuid,
+    next_step::{with_next_step, with_screen},
 };
 use base64::{
     Engine,
@@ -72,8 +73,8 @@ const fn presentation(name: &str) -> ToolPresentation {
         b"filesystem" => (
             "Files",
             concat!(
-                "- Inspect, read, write, manage, archive and download files.\n",
-                "- Paged reads: encoding=\"base64\"; advance by returned_bytes until truncated=false.\n",
+                "- Inspect, read, write, manage, archive and download files. Folders missing on the way to a new file are created.\n",
+                "- Paged reads: advance offset by returned_bytes until truncated=false; encoding=\"base64\" for binary files.\n",
                 "- Async operations return task_id."
             ),
             false,
@@ -86,7 +87,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             concat!(
                 "- Run commands with an explicit, supported run_as.\n",
                 "- Use as_task=true for long-running commands.\n",
-                "- To install an APK, first put it under /data/local/tmp: Android's installer cannot read /sdcard.\n",
+                "- To install an APK, use android package install. Android's own installer commands cannot read /sdcard.\n",
                 "- Success: state=\"completed\" and exit_code=0, including the nested command result."
             ),
             false,
@@ -113,10 +114,11 @@ const fn presentation(name: &str) -> ToolPresentation {
                 "- To read text or find a labelled control, observe with include_image=false. For what only a picture shows, include_nodes=false.\n",
                 "- Coordinates: current observation_id and native display pixels. One observation_id serves any number of coordinate inputs for 5 minutes, as long as the same app is in front and the same control is at that spot.\n",
                 "- When the user shares their screen with you live, you already see it: observe once with screen=\"main\", include_image=false and include_nodes=false, then send inputs with that observation_id. Take a screenshot only when the live picture is not clear enough.\n",
-                "- Text without node_ref and keys other than Wake Up need the observation_id they follow.\n",
+                "- Text without node_ref and keys need the observation_id they follow. Copy it whole: a node_ref shows only its beginning.\n",
                 "- Text: focus the editor first. Verify the UI after interactions: with observe=true an interaction returns the new screen itself, so call observe only for a screenshot.\n",
                 "- swipe scrolls; drag picks an item up and moves it. pinch zooms and rotate turns a map or picture with two fingers around x and y. A double tap is multi_tap with count=2.\n",
-                "- When you know the next few inputs, send them together with action sequence instead of one call each. A step can name a control by its label, even one that only appears after an earlier step.\n",
+                "- When you know the next few inputs, send them together with action sequence instead of one call each. Give observation_id once beside steps, and a step label to name a control by its text, even one that only appears after an earlier step.\n",
+                "- To reach a control further along a page, use a sequence step scroll_to with its label: it scrolls until the control is on the screen.\n",
                 "- To read a list, chat or article that goes on below or above the screen, use read_list: it scrolls by itself and returns the whole text in one call.\n",
                 "- To check only which app is in front, observe with include_image=false and include_nodes=false and read `foreground`.\n",
                 "- You work on a second screen while the user keeps using the phone: open the app with android launch, which returns its screen, then interact. ",
@@ -132,8 +134,9 @@ const fn presentation(name: &str) -> ToolPresentation {
         b"android" => (
             "Android apps",
             concat!(
-                "- Inspect packages, launch apps/intents, access clipboard and notifications.\n",
-                "- launch package opens the app, by the name the phone shows or its package name, on the second screen and returns its screen, for you to work in with visual. screen=\"main\" puts it in front of the user and takes only the package name: look it up with package list first. Component launches and intents always open in front of the user.\n",
+                "- Find, inspect, install and close apps, launch apps/intents, access the clipboard, read notifications and send the user one.\n",
+                "- package list with query finds an app by the name the phone shows, system apps included, and gives its package name.\n",
+                "- launch package opens the app, by the name the phone shows or its package name, on the second screen and returns its screen, for you to work in with visual. screen=\"main\" puts it in front of the user and takes only the package name: look it up with package list and query first. Component launches and intents always open in front of the user.\n",
                 "- What opens in front of the user reports `foreground`: only `confirmed` means it is on screen. `phone_locked`: ask the user to unlock. Otherwise observe before continuing."
             ),
             false,
@@ -146,7 +149,9 @@ const fn presentation(name: &str) -> ToolPresentation {
             concat!(
                 "- List, inspect, save, enable, delete and run automations.\n",
                 "- Read current records; supply expected_revision where required.\n",
-                "- element resolves targets by text at run time. run returns task_id."
+                "- save creates an automation, or updates the one named by automation_id. Each step that uses a tool is {\"type\":\"call\",\"tool\":...,\"action\":...,\"args\":...}; several go into a sequence.\n",
+                "- Trigger manual runs only when asked to. element resolves targets by text at run time.\n",
+                "- run only asks for a run. See how it went with get: the run appears in its history, with the step that failed."
             ),
             false,
             true,
@@ -157,7 +162,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Tasks",
             concat!(
                 "- List, inspect or cancel Tasks by task_id.\n",
-                "- Poll get until completed, failed, cancelled or interrupted; inspect result/error.\n",
+                "- Poll get until completed, failed, cancelled or interrupted; inspect result/error. While it runs, progress gives the newest output of a command or the bytes a download has received.\n",
                 "- cancel_requested=true alone does not confirm cancellation; check the terminal state."
             ),
             false,
@@ -175,7 +180,7 @@ const fn presentation(name: &str) -> ToolPresentation {
         open_world,
     }
 }
-fn tool_examples(name: &str) -> Result<Value, DomainError> {
+fn tool_examples(name: &str, run_as: &str) -> Result<Value, DomainError> {
     Ok(match name {
         "context" => json!([
             {
@@ -201,7 +206,6 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                         "type": "path",
                         "value": "/sdcard/Download/example.txt"
                     },
-                    "encoding": "base64",
                     "offset": 0,
                     "max_bytes": 1024
                 }
@@ -212,14 +216,14 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                 "action": "run",
                 "input": {
                     "command": "id",
-                    "run_as": "shell"
+                    "run_as": run_as
                 }
             },
             {
                 "action": "run",
                 "input": {
                     "command": "id",
-                    "run_as": "shell",
+                    "run_as": run_as,
                     "as_task": true
                 }
             }
@@ -269,8 +273,18 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                 "action": "interact",
                 "input": {
                     "operation": "key",
-                    "key_code": 4,
+                    "key": "back",
                     "observation_id": "11111111-1111-4111-8111-111111111111"
+                }
+            },
+            {
+                "action": "sequence",
+                "input": {
+                    "observation_id": "11111111-1111-4111-8111-111111111111",
+                    "steps": [
+                        {"operation": "scroll_to", "label": "About phone"},
+                        {"operation": "tap", "label": "About phone"}
+                    ]
                 }
             }
         ]),
@@ -279,8 +293,7 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                 "action": "package",
                 "input": {
                     "operation": "list",
-                    "include_system": false,
-                    "limit": 10
+                    "query": "calculator"
                 }
             },
             {
@@ -302,6 +315,41 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                 "action": "list",
                 "input": {
                     "limit": 10
+                }
+            },
+            {
+                "action": "save",
+                "input": {
+                    "name": "Good morning",
+                    "enabled": true,
+                    "trigger": {
+                        "type": "rrule",
+                        "rrule": "DTSTART:20270101T073000\nRRULE:FREQ=DAILY",
+                        "timezone": "Asia/Shanghai"
+                    },
+                    "action": {
+                        "type": "sequence",
+                        "children": [
+                            {
+                                "type": "call",
+                                "tool": "command",
+                                "action": "run",
+                                "args": {
+                                    "command": "date > /sdcard/Download/today.txt",
+                                    "run_as": run_as
+                                }
+                            },
+                            {
+                                "type": "call",
+                                "tool": "android",
+                                "action": "intent",
+                                "args": {
+                                    "operation": "view",
+                                    "data_uri": "https://example.com"
+                                }
+                            }
+                        ]
+                    }
                 }
             }
         ]),
@@ -419,6 +467,11 @@ impl McpCaller {
         id: Cow::Borrowed("chatgpt_tunnel"),
         agent: Some(Cow::Borrowed("ChatGPT")),
     };
+
+    /// Whether [id] stands for a connection of its own, so that no remote client may go by it.
+    pub(crate) fn is_connection(id: &str) -> bool {
+        [Self::LOCAL.id, Self::CHATGPT_TUNNEL.id].contains(&Cow::Borrowed(id))
+    }
 }
 
 /// One HTTP response; a present body is always `application/json`.
@@ -448,12 +501,6 @@ pub enum McpArtifactQuery {
 }
 
 impl McpArtifactQuery {
-    /// Whether a RuntimeForward payload is an internal artifact query rather than a public
-    /// Contract request; the two envelopes share no top-level key besides `protocol_version`.
-    pub fn is_artifact_query(payload: &Value) -> bool {
-        payload.get("artifact_query").is_some()
-    }
-
     pub fn decode(payload: &Value) -> Result<Self, DomainError> {
         let invalid = || DomainError::new(ErrorCode::InvalidArgument, "artifact query is invalid");
         let envelope = payload
@@ -506,6 +553,9 @@ impl McpArtifactQuery {
 /// The single host path shared by `tools/call` and resource queries: the APK Runtime while it is
 /// authoritative, otherwise the live Magisk Core through RuntimeForward.
 pub trait McpHost: Send + Sync {
+    /// The identity its examples run commands as.
+    const RUN_AS: &'static str = "shell";
+
     /// Submits one canonical S-CONTRACT-003 envelope and returns the canonical response bytes.
     fn submit<'a>(&'a self, envelope: Vec<u8>) -> PortFuture<'a, Result<Vec<u8>, DomainError>>;
 
@@ -537,7 +587,7 @@ impl<H: McpHost> McpFacade<H> {
         Ok(Self {
             host,
             product_version,
-            tools: tool_definitions()?,
+            tools: tool_definitions(H::RUN_AS)?,
             activity: None,
             local_open: false,
         })
@@ -767,12 +817,39 @@ impl<H: McpHost> McpFacade<H> {
 
     /// Names the first argument that does not fit the tool's advertised schema and what it takes.
     /// When each of them fits by itself, `reason` is what the decoder found missing between them.
+    /// The Runtime refuses a value outside its bounds by a fixed reason; the published schema says
+    /// which field that is and what it takes.
+    fn with_refused_field(
+        &self,
+        mut error: Value,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Value {
+        if error["code"] == "INVALID_ARGUMENT"
+            && error["message"].is_null()
+            && let Some((field, reason)) = self.schema_mismatch(name, arguments)
+        {
+            let field = field.trim_start_matches("params.arguments.");
+            error["message"] = Value::from(format!("{field}: {reason}"));
+        }
+        error
+    }
+
     fn refused_arguments(
         &self,
         name: &str,
         arguments: &Map<String, Value>,
         reason: String,
     ) -> (String, String) {
+        self.schema_mismatch(name, arguments)
+            .unwrap_or_else(|| ("params.arguments".to_owned(), reason))
+    }
+
+    fn schema_mismatch(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Option<(String, String)> {
         let schema = self
             .tools
             .as_array()
@@ -788,7 +865,6 @@ impl<H: McpHost> McpFacade<H> {
             &Value::Object(arguments.clone()),
             "params.arguments",
         )
-        .unwrap_or_else(|| ("params.arguments".to_owned(), reason))
     }
 
     async fn call_tool(
@@ -958,7 +1034,17 @@ impl<H: McpHost> McpFacade<H> {
                 }
             },
             Some("error") => match response.get("error") {
-                Some(error) => (with_next_step(error.clone(), arguments), true),
+                Some(error) => {
+                    let error = self.with_refused_field(error.clone(), name, arguments);
+                    let seen = response.get("observation").and_then(|seen| {
+                        serde_json::from_value::<contract::VisualObserveResult>(seen.clone()).ok()
+                    });
+                    let error = match seen {
+                        Some(seen) => with_screen(error, &seen),
+                        None => with_next_step(error, arguments),
+                    };
+                    (error, true)
+                }
                 None => {
                     return self.call_failure(
                         id,
@@ -999,6 +1085,12 @@ impl<H: McpHost> McpFacade<H> {
             CallStage::Unknown => ActivityOutcome::Unknown,
             CallStage::Failed | CallStage::NotSent => ActivityOutcome::Failed,
         });
+        if !is_error
+            && name != "task_control"
+            && let Some(task_id) = structured["task_id"].as_str()
+        {
+            activity.started(task_id);
+        }
         drop(activity);
         let mut meta = self.call_meta(&request_id, stage);
         if !is_error {
@@ -1576,45 +1668,6 @@ fn validate_metadata_headers(
     Ok(())
 }
 
-/// Adds what an AI client should do next to a Runtime failure that does not already say it. A
-/// client that only sees a code guesses; one told the next step takes it. Only codes with a
-/// concrete next step get one, and a message the Runtime wrote itself is never replaced.
-fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -> Value {
-    let Some(object) = error.as_object_mut() else {
-        return error;
-    };
-    if object.contains_key("message") {
-        return error;
-    }
-    let code = object
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let named = object
-        .get("details")
-        .and_then(|details| details.get("reason"))
-        .and_then(Value::as_str)
-        .and_then(|reason| {
-            crate::visual::second_screen_guidance(reason)
-                .or_else(|| crate::visual::lease_guidance(reason))
-                .or_else(|| crate::visual::unread_guidance(reason))
-                .or_else(|| crate::visual_input::typing_guidance(reason))
-                .or_else(|| (reason == crate::filesystem::NO_EXCHANGE).then_some(KEEP_OR_REPLACE))
-        })
-        .or_else(|| second_screen_step(code, arguments))
-        .or_else(|| clipboard_step(code, arguments))
-        .or_else(|| notification_step(code, arguments))
-        .or_else(|| launch_step(code, arguments))
-        .or_else(|| path_step(code, arguments));
-    if let Some(step) = named
-        .or_else(|| text_step(code, arguments))
-        .or_else(|| next_step(code))
-    {
-        object.insert("message".to_owned(), Value::from(step));
-    }
-    error
-}
-
 /// Focused text and keys name no node, so the observation they were chosen from is what holds them
 /// to the app the caller saw. Wake Up is the one key sent when there is no screen to observe.
 fn focused_input_names_observation(tool: &str, arguments: &Map<String, Value>) -> bool {
@@ -1632,6 +1685,7 @@ fn focused_input_names_observation(tool: &str, arguments: &Map<String, Value>) -
     };
     match arguments.get("action").and_then(Value::as_str) {
         Some("interact") => names(input),
+        Some("sequence") if input.get("observation_id").is_some() => true,
         Some("sequence") => input
             .get("steps")
             .and_then(Value::as_array)
@@ -1640,139 +1694,7 @@ fn focused_input_names_observation(tool: &str, arguments: &Map<String, Value>) -
     }
 }
 
-/// Typing fails for reasons the code alone does not name: the target is not an editor, or no editor
-/// has input focus. Focusing one is left to the caller, because nothing an unfocused input exposes
-/// tells it apart from a control that acts when tapped.
-fn text_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let input = arguments.get("input")?;
-    if arguments.get("action")?.as_str()? != "interact"
-        || input.get("operation")?.as_str()? != "text"
-    {
-        return None;
-    }
-    match (code, input.get("node_ref").is_some()) {
-        ("UNSUPPORTED", true) => Some(concat!(
-            "That node does not accept text. If it is an input's placeholder, tap it to focus ",
-            "the editor, observe again, then send text without node_ref to type into the focused ",
-            "editor."
-        )),
-        ("CAPABILITY_UNAVAILABLE", false) => Some(concat!(
-            "No editor has input focus. Observe, tap the input field, then send the text again ",
-            "without node_ref. If that still fails, call context status to check text input."
-        )),
-        _ => None,
-    }
-}
-
-/// The second screen has one backend, so a missing one is named instead of the general advice.
-fn second_screen_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let field = |name: &str| arguments.get("input")?.get(name)?.as_str();
-    let asked = match arguments.get("action").and_then(Value::as_str)? {
-        "second_screen" => true,
-        "observe" => field("screen") != Some("main"),
-        "launch" => field("operation") == Some("package") && field("screen") != Some("main"),
-        _ => false,
-    };
-    (asked && code == "CAPABILITY_UNAVAILABLE").then_some(concat!(
-        "The second screen is not available: DroidBridge's backend for it, Shizuku in the App ",
-        "edition, has to be running and authorized. Tell the user. To go on meanwhile on the ",
-        "screen in front of them, use screen=\"main\" with android launch and visual observe."
-    ))
-}
-
-const KEEP_OR_REPLACE: &str = concat!(
-    "Nothing was changed. Shared storage (/sdcard) only takes new files here: create the new ",
-    "version under another name, or, when the old one is no longer needed, delete it first and ",
-    "then create it again."
-);
-
-/// A path is no reference that could have expired.
-fn path_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let target = arguments.get("input")?.get("target")?;
-    (code == "NOT_FOUND" && target.get("type")?.as_str()? == "path")
-        .then_some("Nothing exists at this path.")
-}
-
-/// Neither a package nor an activity is a reference that could have expired.
-fn launch_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    if code != "NOT_FOUND" || arguments.get("action")?.as_str()? != "launch" {
-        return None;
-    }
-    match arguments.get("input")?.get("operation")?.as_str()? {
-        "package" => Some(concat!(
-            "No app with that package name can be opened. The main screen takes only a package ",
-            "name, not the name under the icon: find it with android package list."
-        )),
-        "component" => Some("No activity with that package_name and class_name can be opened."),
-        _ => None,
-    }
-}
-
-fn notification_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    (code == "STALE_REFERENCE" && arguments.get("action")?.as_str()? == "notification").then_some(
-        concat!(
-            "That notification is gone or has changed, as many do once they are answered. List the ",
-            "notifications again and use the new reference."
-        ),
-    )
-}
-
-/// An App in the background is shown an empty clipboard, which says nothing about what it holds.
-fn clipboard_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let reading = arguments.get("action")?.as_str()? == "clipboard"
-        && arguments.get("input")?.get("operation")?.as_str()? == "read";
-    (reading && code == "CAPABILITY_UNAVAILABLE").then_some(concat!(
-        "Android showed DroidBridge nothing, which it does to every app in the background: the ",
-        "clipboard may well hold text. With Shizuku running and DroidBridge authorized in it, it ",
-        "can be read. Tell the user, or ask them for the text."
-    ))
-}
-
-fn next_step(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "STALE_REFERENCE" => concat!(
-            "The screen changed after that observation, or that observation could not address the ",
-            "screen (see its interact facts). Call visual observe again and act on the new ",
-            "observation's references. If the control only hid by itself, as a player's buttons do, ",
-            "send one visual sequence instead: the tap that brings it back, then the control by label."
-        ),
-        "STALE_AUTHORITY" => concat!(
-            "The display or execution backend changed while this call was handled. Observe or ",
-            "query again, then retry with fresh values."
-        ),
-        "CAPABILITY_UNAVAILABLE" => concat!(
-            "That capability is not available right now. Call context status to see which ",
-            "capabilities are available and why."
-        ),
-        "UNSUPPORTED" => concat!(
-            "The current backend does not support this. Call context status to see what this ",
-            "device supports, or choose another action."
-        ),
-        "RUN_AS_UNAVAILABLE" => concat!(
-            "That run_as identity is not available. Call context status and use an identity it ",
-            "lists as available."
-        ),
-        "PERMISSION_DENIED" => concat!(
-            "The device refused this operation. Call context status to see which permission or ",
-            "backend it needs."
-        ),
-        "NOT_FOUND" => {
-            "The referenced item does not exist or has expired. Obtain a fresh reference first."
-        }
-        "TIMEOUT" => concat!(
-            "It did not finish in time. For a long command, set a larger timeout_ms (root allows ",
-            "up to 3600000) and run it with as_task, following the task with task_control."
-        ),
-        "RESOURCE_LIMIT" => concat!(
-            "A size or count limit was reached. Ask for less, for example fewer nodes, no image ",
-            "or a smaller file."
-        ),
-        "HOST_TRANSITION_PENDING" => {
-            "DroidBridge is switching its execution backend. Retry in a few seconds."
-        }
-        _ => return None,
-    })
-}
+const UUID_EXPECTED: &str = "expected a whole UUIDv4 as an earlier answer gave it";
 
 fn collect_schema_definitions(
     value: &Value,
@@ -1823,7 +1745,7 @@ fn reachable_schema_definitions(
     Ok(reachable)
 }
 
-fn tool_definitions() -> Result<Value, DomainError> {
+fn tool_definitions(run_as: &str) -> Result<Value, DomainError> {
     let bundle: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../tools/fixtures/contract/contract-schema.v1.json"
@@ -1881,9 +1803,15 @@ fn tool_definitions() -> Result<Value, DomainError> {
             }
         }
         input.insert("$schema".to_owned(), dialect.clone());
-        let definitions = reachable_schema_definitions(&input, request_defs)?;
+        let mut definitions = reachable_schema_definitions(&input, request_defs)?;
+        // The root host has no other identity to run a command as.
+        if run_as == "root"
+            && let Some(identities) = definitions.get_mut("RunAs")
+        {
+            identities["enum"] = json!([run_as]);
+        }
         input.insert("$defs".to_owned(), Value::Object(definitions));
-        input.insert("examples".to_owned(), tool_examples(name)?);
+        input.insert("examples".to_owned(), tool_examples(name, run_as)?);
 
         let mut output_defs = Map::new();
         let mut branches = Vec::new();
@@ -2320,7 +2248,7 @@ impl SchemaMismatch<'_> {
         // Every `pattern` the contract publishes is the UUIDv4 one.
         if schema["pattern"].is_string() {
             let parsed = value.as_str().map(str::to_owned).map(RequestId::parse);
-            return (!matches!(parsed, Some(Ok(_)))).then(|| "expected a UUIDv4".to_owned());
+            return (!matches!(parsed, Some(Ok(_)))).then(|| UUID_EXPECTED.to_owned());
         }
         let fits = match schema["type"].as_str()? {
             "string" => value.is_string(),
@@ -2374,7 +2302,21 @@ impl SchemaMismatch<'_> {
         let needed = required(shape);
         let describe = |name: &str, property: &Value| match tag_values(property).as_slice() {
             [only] => format!("{name}={only}"),
-            _ => format!("{name} ({})", self.nested_kind(property, depth)),
+            _ => match &self.resolve(property)["default"] {
+                Value::String(default) if !default.is_empty() => {
+                    format!(
+                        "{name} ({}, default {default})",
+                        self.nested_kind(property, depth)
+                    )
+                }
+                default @ (Value::Bool(_) | Value::Number(_)) => {
+                    format!(
+                        "{name} ({}, default {default})",
+                        self.nested_kind(property, depth)
+                    )
+                }
+                _ => format!("{name} ({})", self.nested_kind(property, depth)),
+            },
         };
         let mut parts = Vec::new();
         for wanted in [true, false] {
@@ -2423,7 +2365,7 @@ impl SchemaMismatch<'_> {
 /// The fields one action's `input` takes, one entry per shape, for a client that is not shown the
 /// tool schemas.
 pub(crate) fn action_input(tool: &str, action: &str) -> Result<Vec<String>, DomainError> {
-    let tools = tool_definitions()?;
+    let tools = tool_definitions("shell")?;
     let schema = tools
         .as_array()
         .into_iter()
@@ -2550,63 +2492,5 @@ mod schema_tests {
                 reachable_schema_definitions(schema.as_object().unwrap(), &Map::new()).unwrap_err();
             assert_eq!(error.code, ErrorCode::InternalError);
         }
-    }
-}
-
-#[cfg(test)]
-mod next_step_tests {
-    use super::*;
-
-    #[test]
-    fn a_stale_reference_names_what_to_read_again() {
-        let message = |action: &str| {
-            let arguments = json!({"action": action, "input": {"operation": "get"}});
-            let error = with_next_step(
-                json!({"code": "STALE_REFERENCE"}),
-                arguments.as_object().unwrap(),
-            );
-            error["message"].as_str().unwrap().to_owned()
-        };
-        assert!(message("notification").contains("List the notifications again"));
-        assert!(message("interact").contains("Call visual observe again"));
-    }
-
-    #[test]
-    fn text_shizuku_cannot_type_names_what_can() {
-        let arguments =
-            json!({"action": "interact", "input": {"operation": "text", "text": "中文"}});
-        let error = with_next_step(
-            json!({"code": "UNSUPPORTED", "details": {"reason": crate::SHIZUKU_ASCII_ONLY}}),
-            arguments.as_object().unwrap(),
-        );
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains("accessibility service") && message.contains("second screen"));
-    }
-
-    #[test]
-    fn an_app_that_was_not_found_is_not_called_an_expired_reference() {
-        let message = |action: &str, operation: &str| {
-            let arguments = json!({"action": action, "input": {"operation": operation}});
-            let error =
-                with_next_step(json!({"code": "NOT_FOUND"}), arguments.as_object().unwrap());
-            error["message"].as_str().unwrap().to_owned()
-        };
-        assert!(message("launch", "package").contains("android package list"));
-        assert!(message("launch", "component").contains("class_name"));
-        assert!(message("notification", "get").contains("has expired"));
-    }
-
-    #[test]
-    fn a_screen_that_could_not_be_read_is_not_called_changed() {
-        let arguments = json!({"action": "interact", "input": {"operation": "tap"}});
-        let error = with_next_step(
-            json!({
-                "code": "CAPABILITY_UNAVAILABLE",
-                "details": {"reason": crate::screen_reader_busy().reason}
-            }),
-            arguments.as_object().unwrap(),
-        );
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains("close that program"), "{message}");
     }
 }

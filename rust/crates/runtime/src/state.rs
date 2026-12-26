@@ -156,6 +156,9 @@ impl TaskRecord {
             cancel_requested: self.lifecycle.cancel_requested(),
             waiting_reason: self.waiting_reason.clone(),
             execution_class: self.execution_class(),
+            progress: (!self.lifecycle.is_terminal())
+                .then(|| crate::progress::of(&self.execution_id))
+                .flatten(),
             result: self.result.clone(),
             error: self.error.clone(),
         }
@@ -250,31 +253,6 @@ pub struct RuntimeState {
 impl RuntimeState {
     pub fn task(&self, task_id: &TaskId) -> Option<&TaskRecord> {
         self.tasks.iter().find(|task| &task.task_id == task_id)
-    }
-
-    pub fn non_terminal_count(&self) -> usize {
-        let tasks = self
-            .tasks
-            .iter()
-            .filter(|task| !task.lifecycle.is_terminal())
-            .count();
-        let synchronous = self
-            .synchronous_executions
-            .iter()
-            .filter(|execution| !execution.state.is_terminal())
-            .count();
-        let automations = self
-            .automation_executions
-            .iter()
-            .filter(|execution| {
-                matches!(
-                    execution.summary.state,
-                    contract::AutomationExecutionState::Queued
-                        | contract::AutomationExecutionState::Running
-                )
-            })
-            .count();
-        tasks + synchronous + automations
     }
 
     pub fn total_committed_and_reserved(&self) -> Option<u64> {

@@ -51,7 +51,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -125,6 +124,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.LoadingCircle
+import com.droidbridge.ui.tasks.taskName
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -152,7 +153,6 @@ fun AutomationsRoute(
             viewModel.consumeSwitchError()
         }
     }
-    val loading = stringResource(R.string.state_loading)
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("route:Automations"),
         snackbarHost = { SnackbarHost(snackbar) },
@@ -170,9 +170,7 @@ fun AutomationsRoute(
                 scroll = scroll,
                 actions = {
                     if (state.rows != null && (state.refreshing || state.bulkDeleteActive)) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp).semantics { contentDescription = loading },
-                        )
+                        LoadingCircle(size = 24.dp)
                     }
                     IconButton(
                         onClick = viewModel::requestDeleteAll,
@@ -363,7 +361,10 @@ fun AutomationDetailRoute(
                             leadingContent = {
                                 RowIcon(triggerIcon(detail.automation["trigger"] as? JsonObject))
                             },
-                            supportingContent = triggerDetail(detail.automation.getValue("trigger") as JsonObject)?.let { { Text(it) } },
+                            supportingContent = listOfNotNull(
+                                triggerDetail(detail.automation.getValue("trigger") as JsonObject),
+                                detail.nextRunAt?.let { stringResource(R.string.automation_next_run, formatInstant(it)) },
+                            ).joinToString("\n").ifEmpty { null }?.let { { Text(it) } },
                             trailingContent = {
                                 CheckSwitch(
                                     checked = detail.enabled,
@@ -633,6 +634,7 @@ private enum class TriggerKind(@StringRes val label: Int, @DrawableRes val icon:
     Weekly(R.string.trigger_kind_weekly, R.drawable.ic_date_range),
     Every(R.string.trigger_kind_every, R.drawable.ic_repeat),
     Once(R.string.trigger_kind_once, R.drawable.ic_event),
+    Manual(R.string.trigger_manual, R.drawable.ic_play),
     Started(R.string.trigger_started, R.drawable.ic_power),
     Network(R.string.trigger_network_any, R.drawable.ic_wifi),
     Notification(R.string.trigger_kind_notification, R.drawable.ic_notifications),
@@ -647,6 +649,7 @@ private fun PlanTrigger.kind(): TriggerKind = when (this) {
     is PlanTrigger.Weekly -> TriggerKind.Weekly
     is PlanTrigger.Every -> TriggerKind.Every
     is PlanTrigger.Once -> TriggerKind.Once
+    PlanTrigger.Manual -> TriggerKind.Manual
     PlanTrigger.RuntimeStarted -> TriggerKind.Started
     is PlanTrigger.NetworkChanged -> TriggerKind.Network
     is PlanTrigger.NotificationPosted -> TriggerKind.Notification
@@ -675,6 +678,7 @@ private fun TriggerForm(trigger: PlanTrigger, notificationsMissing: Boolean, cha
                 TriggerKind.Weekly -> PlanTrigger.Weekly(setOf(LocalDate.now().dayOfWeek), time)
                 TriggerKind.Every -> PlanTrigger.Every(60)
                 TriggerKind.Once -> PlanTrigger.Once(LocalDate.now().plusDays(1).atTime(time))
+                TriggerKind.Manual -> PlanTrigger.Manual
                 TriggerKind.Started -> PlanTrigger.RuntimeStarted
                 TriggerKind.Network -> PlanTrigger.NetworkChanged(null)
                 TriggerKind.Notification -> PlanTrigger.NotificationPosted("")
@@ -760,7 +764,7 @@ private fun TriggerForm(trigger: PlanTrigger, notificationsMissing: Boolean, cha
                 )
             }
         }
-        PlanTrigger.RuntimeStarted -> {}
+        PlanTrigger.Manual, PlanTrigger.RuntimeStarted -> {}
     }
 }
 
@@ -772,6 +776,8 @@ private enum class StepKind(@StringRes val label: Int, @DrawableRes val icon: In
     Wait(R.string.step_kind_wait, R.drawable.ic_hourglass, { PlanStep.Wait(3) }),
     Command(R.string.step_kind_command, R.drawable.ic_terminal, { runAs -> PlanStep.RunCommand("", runAs) }),
     Copy(R.string.step_kind_copy, R.drawable.ic_content_copy, { PlanStep.CopyText("") }),
+    OpenUrl(R.string.step_kind_open_url, R.drawable.ic_link, { PlanStep.OpenUrl("") }),
+    Notify(R.string.step_kind_notify, R.drawable.ic_notifications, { PlanStep.Notify("", "") }),
 }
 
 private fun PlanStep.kind(): StepKind = when (this) {
@@ -782,6 +788,8 @@ private fun PlanStep.kind(): StepKind = when (this) {
     is PlanStep.Wait -> StepKind.Wait
     is PlanStep.RunCommand -> StepKind.Command
     is PlanStep.CopyText -> StepKind.Copy
+    is PlanStep.OpenUrl -> StepKind.OpenUrl
+    is PlanStep.Notify -> StepKind.Notify
 }
 
 @Composable
@@ -871,6 +879,13 @@ private fun StepCard(index: Int, step: PlanStep, count: Int, viewModel: Automati
                 is PlanStep.CopyText -> TextField(step.text, stringResource(R.string.field_text), "$tag:text") {
                     set(step.copy(text = it))
                 }
+                is PlanStep.OpenUrl -> TextField(step.url, stringResource(R.string.field_url), "$tag:url") {
+                    set(step.copy(url = it))
+                }
+                is PlanStep.Notify -> {
+                    TextField(step.title, stringResource(R.string.field_title), "$tag:title") { set(step.copy(title = it)) }
+                    TextField(step.text, stringResource(R.string.field_text), "$tag:text") { set(step.copy(text = it)) }
+                }
             }
             if (step !is PlanStep.Wait) {
                 LabeledSwitch(stringResource(R.string.field_continue), step.continueOnFailure, "$tag:continue") { continues ->
@@ -882,6 +897,8 @@ private fun StepCard(index: Int, step: PlanStep, count: Int, viewModel: Automati
                             is PlanStep.PressKey -> step.copy(continueOnFailure = continues)
                             is PlanStep.RunCommand -> step.copy(continueOnFailure = continues)
                             is PlanStep.CopyText -> step.copy(continueOnFailure = continues)
+                            is PlanStep.OpenUrl -> step.copy(continueOnFailure = continues)
+                            is PlanStep.Notify -> step.copy(continueOnFailure = continues)
                             is PlanStep.Wait -> step
                         },
                     )
@@ -1130,10 +1147,7 @@ private fun ConfirmDeleteDialog(
 
 @Composable
 private fun LoadingIndicator() {
-    val loading = stringResource(R.string.state_loading)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(modifier = Modifier.semantics { contentDescription = loading })
-    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingCircle() }
 }
 
 @Composable
@@ -1172,6 +1186,7 @@ private fun triggerText(trigger: JsonObject, locale: java.util.Locale): String =
         R.string.trigger_once,
         plan.at.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)),
     )
+    PlanTrigger.Manual -> stringResource(R.string.trigger_manual)
     PlanTrigger.RuntimeStarted -> stringResource(R.string.trigger_started)
     is PlanTrigger.NetworkChanged -> stringResource(
         when (plan.transport) {
@@ -1239,13 +1254,22 @@ private fun stepText(step: PlanStep): String = when (step) {
     is PlanStep.Wait -> stringResource(R.string.step_wait, step.seconds)
     is PlanStep.RunCommand -> stringResource(R.string.step_command, step.command)
     is PlanStep.CopyText -> stringResource(R.string.step_copy, step.text)
+    is PlanStep.OpenUrl -> stringResource(R.string.step_open_url, step.url)
+    is PlanStep.Notify -> stringResource(R.string.step_notify, step.title)
 }
 
 @Composable
 private fun executionText(execution: AutomationExecutionRow): String {
+    val failed = execution.failedStep
+    val step = failed?.number?.let { stringResource(R.string.run_failed_step, it) }
+    // The steps within one are not listed, so their number alone does not tell which it was.
+    val call = failed?.takeIf { "." in it.number.orEmpty() }?.let { taskName(it.tool, it.action) }
     val state = executionLabel(execution.state)?.let { stringResource(it) } ?: execution.state
-    val error = execution.errorCode?.let { runErrorLabel(it)?.let { label -> stringResource(label) } ?: it }
-    return listOfNotNull(state, error).joinToString(" · ")
+    val cause = failed?.exitCode?.let { stringResource(R.string.run_exit_code, it) }
+        ?: (failed?.errorCode ?: execution.errorCode)
+            ?.let { runErrorLabel(it)?.let { label -> stringResource(label) } ?: it }
+    return listOfNotNull(state.takeUnless { step != null && execution.state == "failed" }, step, call, cause)
+        .joinToString(" · ")
 }
 
 @Composable

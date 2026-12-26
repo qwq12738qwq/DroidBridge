@@ -5,18 +5,24 @@ import com.droidbridge.ui.product.runtime.PublicResult
 import com.droidbridge.ui.product.about.ProductInfo
 import com.droidbridge.ui.product.activity.ActivityEntry
 import com.droidbridge.ui.product.activity.ActivityOutcome
+import com.droidbridge.secondscreen.SecondScreenStart
 import com.droidbridge.ui.product.activity.ActivityReplies
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileStatus
-import com.droidbridge.ui.product.home.AgentConnectionSummary
+import com.droidbridge.ui.product.home.AgentConnections
 import com.droidbridge.ui.product.home.ConnectedAgent
+import com.droidbridge.ui.product.home.ConnectionUse
 import com.droidbridge.ui.product.home.ConnectionUse.Blocked
 import com.droidbridge.ui.product.home.ConnectionUse.InUse
 import com.droidbridge.ui.product.home.ConnectionUse.Off
 import com.droidbridge.ui.product.home.ConnectionUse.Starting
+import com.droidbridge.ui.product.home.ConnectionUse.Unread
 import com.droidbridge.ui.product.home.ConnectionUse.Waiting
+import com.droidbridge.ui.product.activity.ActivityFeed
+import com.droidbridge.ui.product.activity.ActivityLog
+import com.droidbridge.ui.product.activity.FeedRow
 import com.droidbridge.ui.product.home.HomeProjection
-import com.droidbridge.ui.product.home.HomeUsability
+import com.droidbridge.ui.product.home.HomeStatus
 import com.droidbridge.ui.product.maintenance.MaintenanceBlocker
 import com.droidbridge.ui.product.maintenance.MaintenanceReplies
 import com.droidbridge.ui.product.tasks.TaskFilter
@@ -42,11 +48,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.droidbridge.ui.client.CapabilityRow
+import com.droidbridge.ui.client.ClientState
+import com.droidbridge.ui.client.RuntimeReadiness
+import com.droidbridge.ui.client.RuntimeSnapshot
 import com.droidbridge.ui.client.CapabilityRowKey
 import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.home.HomeUiState
-import com.droidbridge.ui.home.agentSummary
+import com.droidbridge.ui.home.agentConnections
 import com.droidbridge.ui.home.strandedClearError
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.CloudflareSetup
@@ -138,36 +147,9 @@ class I11_ProductDataTest {
         assertTrue(mismatch.componentMismatch && mismatch.visible)
         assertFalse(HomeProjection.updateSlot(emptyMap()).visible)
 
-        assertEquals("12", HomeProjection.countLabel(12, HomeProjection.TASK_PAGE_LIMIT))
+        assertEquals("12", HomeProjection.countLabel(12, ActivityFeed.TASK_PAGE_LIMIT))
         assertEquals("499", HomeProjection.countLabel(499, 500))
         assertEquals("500+", HomeProjection.countLabel(500, 500))
-    }
-
-    @Test
-    fun the_one_agent_connection_row_names_every_connected_agent() {
-        fun connected(vararg agents: ConnectedAgent) = AgentConnectionSummary(agents.toList(), unreadable = false)
-        // The ways are peers under the one entry; each connected one is named.
-        assertEquals(connected(ConnectedAgent.LocalMcp), HomeProjection.agentConnections(InUse, Off, Off))
-        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(Off, InUse, Off))
-        assertEquals(connected(ConnectedAgent.RemoteAccess), HomeProjection.agentConnections(Off, Off, InUse))
-        assertEquals(
-            connected(ConnectedAgent.RemoteAccess, ConnectedAgent.ChatGpt, ConnectedAgent.LocalMcp),
-            HomeProjection.agentConnections(InUse, InUse, InUse),
-        )
-        assertEquals(connected(), HomeProjection.agentConnections(Off, Off, Off))
-        // A failed read hides nothing that was read, and only states unreadable when nothing is known up.
-        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(null, InUse, null))
-        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), HomeProjection.agentConnections(Off, null, Off))
-        // A connection that runs without an agent is named as waiting, not as connected.
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false, listOf(ConnectedAgent.RemoteAccess)),
-            HomeProjection.agentConnections(null, InUse, Waiting),
-        )
-        // One that is on but cannot run is named beside what works, never as merely unconnected.
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false, blocked = listOf(ConnectedAgent.RemoteAccess)),
-            HomeProjection.agentConnections(null, InUse, Blocked),
-        )
     }
 
     @Test
@@ -175,45 +157,78 @@ class I11_ProductDataTest {
         val on = REMOTE_OFF.copy(configured = true, enabled = true)
         assertEquals(Off, HomeProjection.use(REMOTE_OFF))
         assertEquals(Starting, HomeProjection.use(on.copy(state = "starting")))
-        for (state in listOf("needs_login", "funnel_unavailable", "failed")) {
+        for (state in listOf("needs_login", "funnel_unavailable", "failed", "route_mismatch")) {
             assertEquals(state, Blocked, HomeProjection.use(on.copy(state = state)))
         }
         assertEquals(Waiting, HomeProjection.use(on.copy(state = "running")))
         assertEquals(Blocked, HomeProjection.use(TUNNEL_OFF.copy(state = TunnelRuntimeState.Failed)))
         assertEquals(Starting, HomeProjection.use(TUNNEL_OFF.copy(state = TunnelRuntimeState.Connecting)))
-        val mcp = McpSettingsView(true, McpListenerState.Failed, "port", "http://127.0.0.1:8765/mcp", "2025-11-25")
+        val mcp = McpSettingsView(true, McpListenerState.Failed, "port", "http://127.0.0.1:8765/mcp")
         assertEquals(Blocked, HomeProjection.use(mcp))
         assertEquals(Off, HomeProjection.use(mcp.copy(enabled = false)))
     }
 
     @Test
     fun a_connection_that_could_not_be_reread_no_longer_counts_as_connected() {
-        val mcp = McpSettingsView(false, McpListenerState.Stopped, null, "http://127.0.0.1:8765/mcp", "2025-11-25")
+        val mcp = McpSettingsView(false, McpListenerState.Stopped, null, "http://127.0.0.1:8765/mcp")
         val off = HomeUiState(mcp = mcp, tunnel = TUNNEL_OFF, remote = REMOTE_OFF)
         val waiting = off.copy(mcp = mcp.copy(enabled = true, listener = McpListenerState.Running))
-        assertEquals(listOf(ConnectedAgent.LocalMcp), waiting.agentSummary()?.waiting)
+        assertEquals(AgentConnections(Off, Off, Waiting), waiting.agentConnections())
         val running = waiting.copy(mcp = waiting.mcp?.copy(lastCallEpochMs = 1))
-        assertEquals(listOf(ConnectedAgent.LocalMcp), running.agentSummary()?.connected)
-        // The Tasks are their own fact: without them the connection is still known.
-        assertEquals(listOf(ConnectedAgent.LocalMcp), running.copy(tasksFailed = true).agentSummary()?.connected)
-        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), running.copy(mcpFailed = true).agentSummary())
+        assertEquals(AgentConnections(Off, Off, InUse), running.agentConnections())
+        // The feed is its own fact: without it the connection is still known.
+        assertEquals(AgentConnections(Off, Off, InUse), running.copy(feedFailed = true).agentConnections())
+        assertEquals(AgentConnections(Off, Off, Unread), running.copy(mcpFailed = true).agentConnections())
         // Enabled but not bound yet is not a live connection.
+        assertEquals(AgentConnections(Off, Off, Starting), off.copy(mcp = mcp.copy(enabled = true)).agentConnections())
+        assertNull(HomeUiState().agentConnections())
         assertEquals(
-            AgentConnectionSummary(emptyList(), unreadable = false, starting = listOf(ConnectedAgent.LocalMcp)),
-            off.copy(mcp = mcp.copy(enabled = true)).agentSummary(),
+            listOf(ConnectedAgent.RemoteAccess, ConnectedAgent.LocalMcp),
+            AgentConnections(remote = InUse, tunnel = Off, mcp = InUse).those(InUse),
         )
-        assertNull(HomeUiState().agentSummary())
     }
 
     @Test
     fun a_task_that_ends_between_the_two_reads_is_listed_once_as_ended() {
-        fun task(id: String, state: String) = TaskSummary(id, state, "command", "run", "2026-12-19T00:00:00Z", null, null)
-        val tasks = HomeProjection.tasks(
+        fun task(id: String, state: String) = TaskSummary(id, state, "command", "run", "2026-12-19T00:00:00Z", null)
+        val feed = ActivityFeed.of(
+            ActivityLog(emptyList()),
             active = listOf(task("a", "running"), task("b", "running")),
             ended = listOf(task("b", "completed"), task("c", "completed")),
         )
-        assertEquals(1, tasks.activeCount)
-        assertEquals(listOf("a" to "running", "b" to "completed", "c" to "completed"), tasks.rows.map { it.taskId to it.state })
+        assertEquals(1, feed.activeCount)
+        assertEquals(
+            listOf("a" to "running", "b" to "completed", "c" to "completed"),
+            feed.rows.map { (it as FeedRow.Task).task.run { taskId to state } },
+        )
+    }
+
+    @Test
+    fun the_feed_lists_calls_and_tasks_newest_first_and_a_call_that_became_a_task_once() {
+        fun task(id: String, state: String, second: Int) =
+            TaskSummary(id, state, "command", "run", "1970-01-01T00:00:0$second.000Z", null)
+        fun call(second: Long, action: String, taskId: String? = null) =
+            ActivityEntry(second * 1_000, "Gemini", "visual", action, ActivityOutcome.Completed, taskId)
+        fun rows(calls: List<ActivityEntry>, clearedAt: Long? = null) = ActivityFeed.of(
+            ActivityLog(calls, clearedAt),
+            active = listOf(task("running", "running", 1)), ended = listOf(task("done", "completed", 4)),
+        ).rows
+        val calls = listOf(
+            call(5, "interact"), call(5, "interact"), call(4, "sequence", taskId = "done"),
+            call(3, "observe"), call(1, "sequence", taskId = "running"), call(0, "sequence", taskId = "forgotten"),
+        )
+        val shown = rows(calls)
+        assertEquals(
+            listOf("running", "interact", "interact", "done", "observe", "sequence"),
+            shown.map { if (it is FeedRow.Task) it.key else (it as FeedRow.Call).entry.action },
+        )
+        assertEquals(shown.size, shown.map(FeedRow::key).toSet().size)
+        // A newer call leaves the keys of the ones before it alone.
+        val later = rows(listOf(call(5, "interact")) + calls)
+        assertEquals(shown.map(FeedRow::key).toSet(), later.map(FeedRow::key).toSet() - "5000:visual.interact:3")
+        // A cleared log takes what had ended with it; work still running stays.
+        assertEquals(listOf("running"), rows(emptyList(), clearedAt = 5_000).map(FeedRow::key))
+        assertEquals(listOf("running", "done"), rows(emptyList(), clearedAt = 3_000).map(FeedRow::key))
     }
 
     @Test
@@ -250,6 +265,7 @@ class I11_ProductDataTest {
 
         assertEquals("https://phone.example.com", completedAddress(" example.com/ ", cloudflare = true))
         assertEquals("https://phone.example.com.cn", completedAddress("example.com.cn", cloudflare = true))
+        assertEquals("https://phone.example.com.cn", completedAddress("Example.COM.CN", cloudflare = true))
         assertEquals("https://pad.example.com", completedAddress("pad.example.com", cloudflare = true))
         assertEquals("https://example.com", completedAddress("https://example.com", cloudflare = true))
         assertEquals("https://example.com", completedAddress("example.com", cloudflare = false))
@@ -257,6 +273,7 @@ class I11_ProductDataTest {
 
         assertEquals("phone" to "example.com", CloudflareSetup.hostname("https://phone.example.com"))
         assertEquals("phone" to "example.com.cn", CloudflareSetup.hostname("https://phone.example.com.cn"))
+        assertEquals("phone.lab" to "example.com", CloudflareSetup.hostname("https://phone.lab.example.com"))
         assertEquals("" to "example.com.cn", CloudflareSetup.hostname("https://example.com.cn"))
     }
 
@@ -284,7 +301,6 @@ class I11_ProductDataTest {
         )
         assertEquals(null, tsErr)
         assertEquals("tailscale_funnel", tsSettings?.transport)
-        assertEquals(true, tsSettings?.tsnetAvailable)
         assertEquals("funnel_unavailable", tsSettings?.state)
         assertEquals("pixel-9", tsSettings?.deviceName)
         assertEquals(com.droidbridge.ui.product.mcp.RemoteAuthFailure("code_expired", 5), tsSettings?.authFailure)
@@ -292,35 +308,36 @@ class I11_ProductDataTest {
         assertTrue(listOf("", "a", "pixel-9").all(com.droidbridge.ui.product.mcp.TailscaleSetup::isDeviceName))
         assertTrue(listOf("my phone", "手机", "-a", "a-", "a".repeat(64)).none(com.droidbridge.ui.product.mcp.TailscaleSetup::isDeviceName))
         assertEquals("https://login.tailscale.com/f/funnel?node=n123", tsSettings?.enableUrl)
-
-        val pin = com.droidbridge.ui.product.mcp.RemotePinGenerator.sixDigit()
-        assertEquals(6, pin.length)
-        assertTrue(pin.all(Char::isDigit))
     }
 
     @Test
-    fun homeReadsAsUsableOnlyWhenAnAgentCanUseThePhoneNow() {
-        val connected = AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp), unreadable = false)
-        val none = AgentConnectionSummary(emptyList(), unreadable = false)
-        val unread = AgentConnectionSummary(emptyList(), unreadable = true)
-        assertEquals(HomeUsability.Usable, HomeProjection.usability(connected, attention = 0, checking = false))
-        val waiting = AgentConnectionSummary(emptyList(), unreadable = false, waiting = listOf(ConnectedAgent.RemoteAccess))
-        assertEquals(HomeUsability.WaitingForAgent, HomeProjection.usability(waiting, attention = 0, checking = false))
-        assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(waiting, attention = 1, checking = false))
-        assertEquals(
-            HomeUsability.NeedsAttention,
-            HomeProjection.usability(none.copy(blocked = listOf(ConnectedAgent.RemoteAccess)), attention = 0, checking = false),
-        )
-        assertEquals(
-            HomeUsability.Connecting,
-            HomeProjection.usability(none.copy(starting = listOf(ConnectedAgent.RemoteAccess)), attention = 0, checking = false),
-        )
-        // A running Runtime that no agent reaches is not usable, whatever else is set up.
-        assertEquals(HomeUsability.NoAgentConnected, HomeProjection.usability(none, attention = 3, checking = true))
-        assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(connected, attention = 1, checking = true))
-        // Nothing waits on the user, but a fact is still being read: not yet usable.
-        assertEquals(HomeUsability.Checking, HomeProjection.usability(connected, attention = 0, checking = true))
-        assertEquals(HomeUsability.Checking, HomeProjection.usability(unread, attention = 0, checking = false))
+    fun homesTitleNeverSaysBetterThanItsRows() {
+        fun ready(readiness: RuntimeReadiness) =
+            ClientState.Available(RuntimeSnapshot(36, "root", 1, readiness, null, emptyMap(), emptyMap()))
+        fun title(agents: AgentConnections, attention: Int = 0, checking: Boolean = false) =
+            HomeProjection.status(ready(RuntimeReadiness.Ready), agents, attention, checking)
+        val inUse = AgentConnections(Off, InUse, Off)
+        // One connection that needs the user counts whatever the others do.
+        for (other in ConnectionUse.entries) {
+            assertEquals(other.name, HomeStatus.NeedsAttention, title(AgentConnections(Blocked, other, other)))
+        }
+        for (agents in listOf(inUse, AgentConnections(Off, Off, Off), AgentConnections(Off, Waiting, Unread))) {
+            assertEquals(HomeStatus.NeedsAttention, title(agents, attention = 1, checking = true))
+            assertEquals(HomeStatus.Checking, title(agents, checking = true))
+        }
+        // Without a fault the connection that got furthest decides.
+        assertEquals(HomeStatus.Usable, title(inUse))
+        assertEquals(HomeStatus.Usable, title(AgentConnections(Unread, InUse, Starting)))
+        assertEquals(HomeStatus.WaitingForAgent, title(AgentConnections(Starting, Off, Waiting)))
+        assertEquals(HomeStatus.Connecting, title(AgentConnections(Unread, Starting, Off)))
+        assertEquals(HomeStatus.Checking, title(AgentConnections(Unread, Off, Off)))
+        assertEquals(HomeStatus.NoAgentConnected, title(AgentConnections(Off, Off, Off)))
+        // Without a running Runtime nothing read earlier counts.
+        fun without(client: ClientState) = HomeProjection.status(client, inUse, attention = 1, checking = true)
+        assertEquals(HomeStatus.Starting, without(ClientState.Connecting))
+        assertEquals(HomeStatus.Starting, without(ClientState.Disconnected))
+        assertEquals(HomeStatus.Starting, without(ready(RuntimeReadiness.Initializing)))
+        assertEquals(HomeStatus.Unavailable, without(ready(RuntimeReadiness.Unavailable)))
     }
 
     @Test
@@ -397,18 +414,37 @@ class I11_ProductDataTest {
     }
 
     @Test
+    fun a_choice_of_how_the_small_window_starts_is_there_for_the_next_process_that_asks() {
+        val files = Files.createTempDirectory("droidbridge-second-screen").toFile()
+        try {
+            assertFalse(SecondScreenStart(files).collapsed)
+            repeat(2) { assertTrue(SecondScreenStart(files).set(true)) }
+            assertTrue(SecondScreenStart(files).collapsed)
+            repeat(2) { assertTrue(SecondScreenStart(files).set(false)) }
+            assertFalse(SecondScreenStart(files).collapsed)
+            assertFalse(SecondScreenStart(File(files, "missing")).set(true))
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun activityEntriesKeepWhoDidWhatAndHowItEnded() {
         val reply = """{"schema_version":1,"entries":[
             {"at_epoch_ms":2,"agent":"Gemini","operation":"visual.interact","outcome":"completed"},
-            {"at_epoch_ms":1,"agent":null,"operation":"command.run","outcome":"unknown"}]}"""
+            {"at_epoch_ms":1,"agent":null,"operation":"command.run","outcome":"unknown","task_id":"t"}]}"""
         assertEquals(
             listOf(
                 ActivityEntry(2, "Gemini", "visual", "interact", ActivityOutcome.Completed),
-                ActivityEntry(1, null, "command", "run", ActivityOutcome.Unknown),
+                ActivityEntry(1, null, "command", "run", ActivityOutcome.Unknown, "t"),
             ),
-            ActivityReplies.entries(reply),
+            ActivityReplies.log(reply)?.entries,
         )
-        assertNull(ActivityReplies.entries("""{"schema_version":1,"error":"IO_ERROR"}"""))
+        assertEquals(
+            ActivityLog(emptyList(), clearedAtEpochMs = 7),
+            ActivityReplies.log("""{"schema_version":1,"entries":[],"cleared_at_epoch_ms":7}"""),
+        )
+        assertNull(ActivityReplies.log("""{"schema_version":1,"error":"IO_ERROR"}"""))
     }
 
     private fun snapshot(state: String, cancelRequested: Boolean) = TaskSnapshot(

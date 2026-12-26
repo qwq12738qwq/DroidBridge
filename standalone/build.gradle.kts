@@ -97,6 +97,7 @@ android {
         jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs").get().asFile)
         jniLibs.srcDir(layout.buildDirectory.dir("generated/tsnetJniLibs").get().asFile)
         assets.srcDir(layout.buildDirectory.dir("generated/productInfoAssets").get().asFile)
+        resources.srcDir(rootProject.file("rust/crates/runtime/resources"))
     }
 }
 
@@ -108,11 +109,6 @@ kotlin {
 
 dependencies {
     implementation(project(":ui-common"))
-    implementation(libs.adaptive)
-    implementation(libs.adaptive.navigation3)
-    implementation(libs.navigation3.runtime)
-    implementation(libs.navigation3.ui)
-    implementation(libs.lifecycle.viewmodel.navigation3)
     implementation(libs.window)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)

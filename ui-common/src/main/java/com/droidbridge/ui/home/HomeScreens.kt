@@ -8,12 +8,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.heightIn
 import com.droidbridge.ui.common.TabTopBar
-import com.droidbridge.ui.product.home.AgentConnectionSummary
+import com.droidbridge.ui.product.home.AgentConnections
+import com.droidbridge.ui.product.home.ConnectionUse
 import com.droidbridge.ui.common.GroupCard
-import com.droidbridge.ui.product.runtime.PublicResult
-import androidx.compose.foundation.lazy.itemsIndexed
 import com.droidbridge.ui.common.AppIcon
-import com.droidbridge.ui.common.inGroup
 import com.droidbridge.ui.common.StatusCardItem
 import com.droidbridge.ui.common.StatusIconSize
 import com.droidbridge.ui.common.setupSummary
@@ -89,21 +87,18 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.material3.Badge
 import com.droidbridge.ui.R
-import com.droidbridge.ui.tasks.TaskRow
 import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.product.home.HomeProjection
-import com.droidbridge.ui.product.home.HomeUsability
+import com.droidbridge.ui.product.home.HomeStatus
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import com.droidbridge.ui.product.mcp.McpSettingsView
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
-import com.droidbridge.ui.product.tasks.TaskFilter
-import com.droidbridge.ui.product.tasks.TaskRepository
 import com.droidbridge.ui.common.CapabilityListItem
 import com.droidbridge.ui.common.ReasonText
 import com.droidbridge.ui.common.RefreshIndicator
@@ -122,7 +117,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.droidbridge.ui.common.answer
 import com.droidbridge.ui.common.readIfFree
-import com.droidbridge.ui.product.home.HomeTasks
+import com.droidbridge.ui.product.activity.ActivityFeed
+import com.droidbridge.ui.product.activity.ActivityFeedReader
+import com.droidbridge.ui.activity.feedRows
+import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.rememberPageListState
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -142,8 +141,8 @@ data class HomeUiState(
     val tunnelFailed: Boolean = false,
     val remote: RemoteSettings? = null,
     val remoteFailed: Boolean = false,
-    val tasks: HomeTasks? = null,
-    val tasksFailed: Boolean = false,
+    val feed: ActivityFeed? = null,
+    val feedFailed: Boolean = false,
     val refreshing: Boolean = false,
     /** Executions a lost instance left running, when that authority has answered. */
     val strandedExecutions: Int? = null,
@@ -152,9 +151,9 @@ data class HomeUiState(
     /** The error token of the last clear that did not succeed. */
     val strandedClearError: String? = null,
 ) {
-    /** Home has something to show once any connection or the Tasks have been read. */
-    val loaded: Boolean get() = mcp != null || tunnel != null || remote != null || tasks != null
-    val loadFailed: Boolean get() = !loaded && mcpFailed && tasksFailed
+    /** Home has something to show once any connection or the feed has been read. */
+    val loaded: Boolean get() = mcp != null || tunnel != null || remote != null || feed != null
+    val loadFailed: Boolean get() = !loaded && mcpFailed && feedFailed
 
     /** Whether any connection is switched on, as last read. */
     val connectionEnabled: Boolean
@@ -162,20 +161,21 @@ data class HomeUiState(
 }
 
 /**
- * Which agents are connected, once Home has read anything; Home and Settings both show it. Only a
+ * How far each connection got, once Home has read anything; Home and Settings both show it. Only a
  * remote connection knows its agents; the other two know one by its call since they started.
  */
-fun HomeUiState.agentSummary(): AgentConnectionSummary? = if (!loaded) null else HomeProjection.agentConnections(
-    mcp = mcp?.takeUnless { mcpFailed }?.let(HomeProjection::use),
-    tunnel = tunnel?.takeUnless { tunnelFailed }?.let(HomeProjection::use),
-    remote = remote?.takeUnless { remoteFailed }?.let(HomeProjection::use),
+fun HomeUiState.agentConnections(): AgentConnections? = if (!loaded) null else AgentConnections(
+    remote = remote?.takeUnless { remoteFailed }?.let(HomeProjection::use) ?: ConnectionUse.Unread,
+    tunnel = tunnel?.takeUnless { tunnelFailed }?.let(HomeProjection::use) ?: ConnectionUse.Unread,
+    mcp = mcp?.takeUnless { mcpFailed }?.let(HomeProjection::use) ?: ConnectionUse.Unread,
 )
 
 class HomeViewModel(
     private val client: RuntimeConnection,
-    private val tasks: TaskRepository,
+    private val feedReader: ActivityFeedReader,
 ) : ViewModel() {
     private val requests = Mutex()
+    private val feedRequests = Mutex()
     private val mutableState = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = mutableState.asStateFlow()
 
@@ -192,18 +192,17 @@ class HomeViewModel(
         }
     }
 
+    suspend fun pollFeed() = feedRequests.readIfFree {
+        val read = feedReader.read()
+        mutableState.update { it.copy(feed = read.feed, feedFailed = read.failed) }
+    }
+
     private suspend fun read() = coroutineScope {
-        val taskRows = async {
-            val active = tasks.list(TaskFilter.Active, HomeProjection.TASK_PAGE_LIMIT) as? PublicResult.Success
-            val ended = tasks.list(TaskFilter.Completed, HomeProjection.ENDED_TASK_LIMIT) as? PublicResult.Success
-            if (active == null || ended == null) null else HomeProjection.tasks(active.value, ended.value)
-        }
         val mcp = async { answer { client.mcpSettings() }?.let(McpSettingsReplies::settings) }
         val tunnel = async { answer { client.tunnelSettings() }?.let(TunnelSettingsReplies::settings) }
         val remote = async { answer { client.remoteSettings() }?.let(RemoteReplies::parse)?.first }
         // The App answers a store it could not read with a negative count.
         val stranded = async { answer { client.strandedExecutions() }?.takeIf { it >= 0 } }
-        val rows = taskRows.await()
         val mcpSettings = mcp.await()
         val tunnelSettings = tunnel.await()
         val remoteSettings = remote.await()
@@ -216,8 +215,6 @@ class HomeViewModel(
                 tunnelFailed = tunnelSettings == null,
                 remote = remoteSettings ?: current.remote,
                 remoteFailed = remoteSettings == null,
-                tasks = rows ?: current.tasks,
-                tasksFailed = rows == null,
                 strandedExecutions = strandedExecutions ?: current.strandedExecutions,
                 strandedReadFailed = strandedExecutions == null,
             )
@@ -284,6 +281,7 @@ fun HomeRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     KeepHomeCurrent(viewModel)
+    KeepCurrent { viewModel.pollFeed() }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     // A Runtime that has not started yet reports itself unavailable, which is indistinguishable
     // from one that cannot start until this grace passes; until then Home reads as loading.
@@ -364,13 +362,14 @@ private fun HomeContent(
 ) {
     val snapshot = (clientState as? ClientState.Available)?.snapshot
     val slot = newerVersionAvailable?.let { HomeProjection.updateSlot(snapshot?.compatibility.orEmpty(), it) }
-    val agentState = requireNotNull(state.agentSummary())
+    val agents = requireNotNull(state.agentConnections())
     LazyColumn(
+        state = rememberPageListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
     ) {
         item(key = "status") {
-            StatusCard(clientState, HomeProjection.usability(agentState, attention.size, checking), open) {
+            StatusCard(clientState, HomeProjection.status(clientState, agents, attention.size, checking), open) {
                 attention.forEach { row ->
                     CapabilityListItem(row, refreshing = false, inStatusCard = true) { onCapabilityAction(row) }
                 }
@@ -383,7 +382,7 @@ private fun HomeContent(
                 ) { open(HomeDestination.Capabilities) }
                 StatusRow(
                     title = R.string.agent_connection_title,
-                    state = agentConnectionLabel(agentState),
+                    state = agentConnectionLabel(agents),
                     icon = R.drawable.ic_smart_toy,
                     tag = "home:agent",
                 ) { open(HomeDestination.AgentConnections) }
@@ -408,36 +407,32 @@ private fun HomeContent(
         if (state.strandedReadFailed && snapshot?.readiness != RuntimeReadiness.Ready) {
             item(key = "stranded:error") { Box(Modifier.padding(top = 16.dp)) { StrandedReadErrorCard(refreshStranded) } }
         }
-        val tasks = state.tasks
-        item(key = "tasks") {
+        val feed = state.feed
+        item(key = "feed") {
             Row(Modifier.padding(top = 16.dp)) {
-                SectionTitle(R.string.nav_tasks)
-                if (tasks != null && !state.tasksFailed && tasks.activeCount > 0) {
-                    Badge(modifier = Modifier.padding(start = 8.dp).testTag("home:tasks:badge")) {
-                        Text(HomeProjection.countLabel(tasks.activeCount, HomeProjection.TASK_PAGE_LIMIT))
+                SectionTitle(R.string.home_feed_title)
+                if (feed != null && !state.feedFailed && feed.activeCount > 0) {
+                    Badge(modifier = Modifier.padding(start = 8.dp).testTag("home:feed:badge")) {
+                        Text(HomeProjection.countLabel(feed.activeCount, ActivityFeed.TASK_PAGE_LIMIT))
                     }
                 }
             }
         }
-        if (state.tasksFailed) {
-            item(key = "tasks:error") {
-                GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("home:tasks", retry = null) }
+        if (state.feedFailed) {
+            item(key = "feed:error") {
+                GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("home:feed", retry = null) }
             }
-        } else if (tasks != null && tasks.rows.isEmpty()) {
-            item(key = "tasks:empty") {
+        } else if (feed != null && feed.rows.isEmpty()) {
+            item(key = "feed:empty") {
                 GroupCard {
                     GroupItem(
-                        headlineContent = { Text(stringResource(R.string.tasks_empty)) },
-                        modifier = Modifier.testTag("home:tasks:empty"),
+                        headlineContent = { Text(stringResource(R.string.activity_empty)) },
+                        modifier = Modifier.testTag("home:feed:empty"),
                     )
                 }
             }
         }
-        // Each row on its own, so that opening Home builds only the ones on screen.
-        val rows = tasks?.rows.orEmpty()
-        itemsIndexed(rows, key = { _, task -> task.taskId }, contentType = { _, _ -> "task" }) { index, task ->
-            TaskRow(task, Modifier.inGroup(index, rows.size)) { openTask(task.taskId) }
-        }
+        feedRows(feed?.rows.orEmpty(), openTask)
     }
 }
 
@@ -445,11 +440,11 @@ private fun HomeContent(
 @Composable
 private fun StatusCard(
     clientState: ClientState,
-    usability: HomeUsability,
+    homeStatus: HomeStatus,
     open: (HomeDestination) -> Unit,
     rows: @Composable ColumnScope.() -> Unit,
 ) {
-    val status = runtimeStatus(clientState, usability)
+    val status = statusLook(homeStatus)
     val colors = MaterialTheme.colorScheme
     val container by animateColorAsState(
         when (status.tone) {
@@ -517,7 +512,7 @@ private fun StatusRow(@StringRes title: Int, state: String?, @DrawableRes icon: 
 
 /** The status icon on a scalloped disc, which turns while the state is still being worked out. */
 @Composable
-private fun StatusIcon(status: RuntimeStatus) {
+private fun StatusIcon(status: StatusLook) {
     val turn = remember { Animatable(0f) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(status.working, owner) {
@@ -640,7 +635,7 @@ private const val HOME_STARTUP_GRACE_MILLIS = 30_000L
 
 private enum class StatusTone { Ready, Pending, Failed }
 
-private data class RuntimeStatus(
+private data class StatusLook(
     @StringRes val label: Int,
     @DrawableRes val icon: Int,
     val tone: StatusTone,
@@ -648,25 +643,16 @@ private data class RuntimeStatus(
     val working: Boolean = false,
 )
 
-private fun runtimeStatus(clientState: ClientState, usability: HomeUsability): RuntimeStatus = when (clientState) {
-    is ClientState.Available -> when (clientState.snapshot.readiness) {
-        RuntimeReadiness.Ready -> when (usability) {
-            HomeUsability.Usable -> RuntimeStatus(R.string.home_state_usable, R.drawable.ic_status_success, StatusTone.Ready)
-            HomeUsability.WaitingForAgent ->
-                RuntimeStatus(R.string.home_state_waiting, R.drawable.ic_status_schedule, StatusTone.Pending)
-            HomeUsability.Connecting -> working(R.string.tunnel_state_connecting)
-            HomeUsability.NoAgentConnected ->
-                RuntimeStatus(R.string.home_state_no_agent, R.drawable.ic_link, StatusTone.Pending)
-            HomeUsability.NeedsAttention ->
-                RuntimeStatus(R.string.home_attention, R.drawable.ic_status_error, StatusTone.Pending)
-            HomeUsability.Checking -> working(R.string.capabilities_checking)
-        }
-        RuntimeReadiness.Initializing -> working(R.string.state_starting)
-        RuntimeReadiness.Unavailable -> RuntimeStatus(R.string.state_unavailable, R.drawable.ic_status_error, StatusTone.Failed)
-    }
-    ClientState.Connecting, ClientState.Disconnected -> working(R.string.state_starting)
-    is ClientState.Unavailable -> RuntimeStatus(R.string.state_unavailable, R.drawable.ic_status_error, StatusTone.Failed)
+private fun statusLook(status: HomeStatus): StatusLook = when (status) {
+    HomeStatus.Unavailable -> StatusLook(R.string.state_unavailable, R.drawable.ic_status_error, StatusTone.Failed)
+    HomeStatus.Starting -> working(R.string.state_starting)
+    HomeStatus.NeedsAttention -> StatusLook(R.string.home_attention, R.drawable.ic_status_error, StatusTone.Pending)
+    HomeStatus.Checking -> working(R.string.capabilities_checking)
+    HomeStatus.Usable -> StatusLook(R.string.home_state_usable, R.drawable.ic_status_success, StatusTone.Ready)
+    HomeStatus.WaitingForAgent -> StatusLook(R.string.home_state_waiting, R.drawable.ic_status_schedule, StatusTone.Pending)
+    HomeStatus.Connecting -> working(R.string.tunnel_state_connecting)
+    HomeStatus.NoAgentConnected -> StatusLook(R.string.home_state_no_agent, R.drawable.ic_link, StatusTone.Pending)
 }
 
 private fun working(@StringRes label: Int) =
-    RuntimeStatus(label, R.drawable.ic_status_schedule, StatusTone.Pending, working = true)
+    StatusLook(label, R.drawable.ic_status_schedule, StatusTone.Pending, working = true)

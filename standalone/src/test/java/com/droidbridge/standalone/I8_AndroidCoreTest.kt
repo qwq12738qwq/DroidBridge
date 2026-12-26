@@ -1,5 +1,6 @@
 package com.droidbridge.standalone
 
+import com.droidbridge.standalone.execution.android.BatteryFact
 import com.droidbridge.standalone.execution.android.ActivityStart
 import com.droidbridge.standalone.execution.android.AndroidExecutionException
 import com.droidbridge.standalone.execution.android.AndroidExecutionRequest
@@ -52,6 +53,18 @@ class I8_AndroidCoreTest {
         override fun clearClipboard() {
             calls += "clipboard_clear"
         }
+
+        override fun launcherFacts() =
+            Json.parseToJsonElement("""{"names":{"com.example.calc":["计算器","Calculator"]},"versions":{"com.example.calc":"15.0.2"}}""").jsonObject
+
+        var allowsNotifications = true
+
+        override fun postNotification(title: String, text: String): Boolean {
+            calls += "post:$title:$text"
+            return allowsNotifications
+        }
+
+        override fun battery() = BatteryFact(percent = 80, charging = true)
     }
 
     private class FakePlatform : NotificationPlatform<String> {
@@ -133,6 +146,24 @@ class I8_AndroidCoreTest {
                 )
             },
         )
+    }
+
+    @Test
+    fun namesBatteryAndNotificationsAreAnsweredAsTheRuntimeReadsThem() = runBlocking {
+        val access = FakeAccess()
+        val adapter = AndroidMotherToolAdapter(access) { _, _, _ -> true }
+        suspend fun answer(primitive: AndroidPrimitive, payload: String = "{}") =
+            adapter.execute(request(primitive, payload)).payload.decodeToString()
+        assertEquals(
+            """{"names":{"com.example.calc":["计算器","Calculator"]},"versions":{"com.example.calc":"15.0.2"}}""",
+            answer(AndroidPrimitive.LauncherFacts),
+        )
+        assertEquals("""{"percent":80,"charging":true}""", answer(AndroidPrimitive.BatteryStatus))
+        val message = """{"title":"完成","text":"下载好了"}"""
+        assertEquals("""{"completed":true}""", answer(AndroidPrimitive.NotificationPost, message))
+        assertEquals("post:完成:下载好了", access.calls.last())
+        access.allowsNotifications = false
+        assertEquals("PERMISSION_DENIED", code { answer(AndroidPrimitive.NotificationPost, message) })
     }
 
     @Test

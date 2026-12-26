@@ -1,6 +1,6 @@
 use contract::{
-    ArchiveFormat, Availability, CapabilityState, DataEncoding, FileTarget, FileTargetType,
-    FileType, FilesystemArchiveInput, FilesystemArchiveTaskResult, FilesystemCall,
+    ArchiveFormat, Availability, CapabilityState, DataEncoding, ErrorCode, FileTarget,
+    FileTargetType, FileType, FilesystemArchiveInput, FilesystemArchiveTaskResult, FilesystemCall,
     FilesystemDownloadInput, FilesystemInspectInput, FilesystemManageInput, FilesystemReadInput,
     FilesystemWriteInput, GrantFacts, ManageOperation, ReadSource, Replacement, RuntimeHost,
     RuntimeReadiness, UuidV4,
@@ -9,9 +9,9 @@ use domain::{
     AdmissionFence, CapabilityContext, Preflight, Provider, ProviderGenerations, ResolverFacts,
 };
 use runtime::{
-    AdmittedExecution, CapabilitySnapshot, CompositeExecutionSurface, ExecutionOutcome,
-    ExecutionPayload, ExecutionPort, ExecutorRecord, FilesystemCandidate, FilesystemFrameworkPort,
-    FilesystemFrameworkSource, FilesystemKernel, FilesystemPreflightPort,
+    AdmittedExecution, ArtifactPort, CapabilitySnapshot, CompositeExecutionSurface,
+    ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord, FilesystemCandidate,
+    FilesystemFrameworkPort, FilesystemFrameworkSource, FilesystemKernel, FilesystemPreflightPort,
     FilesystemPrimitiveMetadata, FilesystemPrimitivePort, NativeFilesystemExecutionSurface,
     ProviderToken, RecoveryProof, RuntimeCore,
     fakes::{FakeArtifacts, FakeCapabilities, FakeHostControl, FakePersistence},
@@ -606,6 +606,14 @@ impl FilesystemPrimitivePort for FixturePrimitivePort {
         fs::create_dir(path).map_err(fixture_fs_error)
     }
 
+    fn remove_directory(
+        &self,
+        _execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<(), domain::DomainError> {
+        fs::remove_dir(path).map_err(fixture_fs_error)
+    }
+
     fn unlink(
         &self,
         _execution: &AdmittedExecution,
@@ -1095,6 +1103,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-success"),
+            None,
         )
         .await
         .unwrap();
@@ -1123,6 +1132,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-failure"),
+            None,
         )
         .await;
     worker.join().unwrap();
@@ -1152,6 +1162,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-replace"),
+            None,
         )
         .await
         .unwrap();
@@ -1179,6 +1190,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-unsupported"),
+            None,
         )
         .await;
     assert_eq!(
@@ -1200,6 +1212,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 1_000,
             },
             &fixture.root.join("tmp-redirect"),
+            None,
         )
         .await;
     redirect_worker.join().unwrap();
@@ -1769,6 +1782,7 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
             ArchiveFormat::Zip,
             false,
             &fixture.root.join("tmp-create"),
+            None,
         )
         .unwrap();
     let FilesystemArchiveTaskResult::Create {
@@ -1789,6 +1803,26 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     );
+
+    // A folder made for the archive is not part of what it holds, and goes when it is not written.
+    let archive_inside = |name: &str| {
+        kernel.archive_create(
+            vec![fixture.target("source")],
+            fixture.target(name),
+            ArchiveFormat::Zip,
+            false,
+            &fixture.root.join("tmp-inside"),
+            None,
+        )
+    };
+    let FilesystemArchiveTaskResult::Create {
+        entries_archived, ..
+    } = archive_inside("source/out/inside.zip").unwrap()
+    else {
+        panic!("archive create returned the wrong result branch")
+    };
+    assert_eq!(entries_archived, 2);
+    fs::remove_dir_all(fixture.root.join("source/out")).unwrap();
 
     let listed = kernel
         .archive_list(FilesystemArchiveInput::List {
@@ -1812,6 +1846,7 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
             fixture.target("output"),
             false,
             &fixture.root.join("tmp-extract"),
+            None,
         )
         .unwrap();
     let FilesystemArchiveTaskResult::Extract {
@@ -2133,6 +2168,7 @@ fn i8_fs_g01_archive_failure_cleans_task_temp_and_preserves_existing_destination
         ArchiveFormat::Zip,
         false,
         &create_temp,
+        None,
     );
     assert_eq!(
         failed_create.unwrap_err().code,
@@ -2157,6 +2193,7 @@ fn i8_fs_g01_archive_failure_cleans_task_temp_and_preserves_existing_destination
         fixture.target("destination"),
         true,
         &extract_temp,
+        None,
     );
     assert_eq!(
         failed_extract.unwrap_err().code,
@@ -2401,7 +2438,7 @@ fn i8_fs_g04_bridge_port_verifies_what_the_authenticated_surface_returned() {
 
     let (port, _) = bridge_port(vec![Err(domain::DomainError::new(
         contract::ErrorCode::StaleAuthority,
-        "companion fence is stale",
+        "fence is stale",
     ))]);
     assert_eq!(
         port.inspect(&execution, inspect_input(target.clone()), &claim)
@@ -2520,11 +2557,126 @@ async fn i8_fs_g04_bridge_port_serves_an_admitted_content_read_through_the_rust_
 
     let completion = surface.claim_and_start(execution).await.unwrap();
     let ExecutionOutcome::SynchronousCompleted { result, .. } = completion.outcome else {
-        panic!("companion content read did not complete synchronously")
+        panic!("content read did not complete synchronously")
     };
     let result: contract::FilesystemReadResult = serde_json::from_value(result).unwrap();
     assert_eq!(result.data.as_deref(), Some("cde"));
     assert_eq!(result.returned_bytes, 3);
     assert_eq!(result.total_size, Some(6));
     assert!(result.truncated);
+}
+
+/// A page ends where the caller's byte limit falls, which can be inside a character.
+#[test]
+fn i8_fs_a_text_page_never_cuts_a_character() {
+    let fixture = Fixture::new("characters");
+    let kernel = FilesystemKernel::new(FakeArtifacts::default());
+    let text = "a\u{4f60}\u{597d}\u{1f600}".repeat(9_000);
+    fs::write(fixture.root.join("text"), &text).unwrap();
+    let read = |offset, max_bytes| {
+        kernel.read(FilesystemReadInput {
+            source: ReadSource::Target {
+                target: fixture.target("text"),
+            },
+            offset,
+            max_bytes,
+            encoding: DataEncoding::Utf8,
+        })
+    };
+    let (mut offset, mut pages) = (0, String::new());
+    loop {
+        let page = read(offset, 65_536).unwrap();
+        pages.push_str(&page.data.unwrap());
+        offset += page.returned_bytes;
+        if !page.truncated {
+            break;
+        }
+    }
+    assert_eq!(pages, text);
+
+    assert_eq!(read(1, 2).unwrap_err().code, ErrorCode::InvalidArgument);
+    assert_eq!(read(2, 60).unwrap_err().code, ErrorCode::InvalidArgument);
+}
+
+#[test]
+fn i8_fs_long_command_output_is_read_by_its_reference() {
+    let artifacts = FakeArtifacts::default();
+    let kernel = FilesystemKernel::new(artifacts.clone());
+    let execution_id = UuidV4::parse("10000000-0000-4000-8000-000000000077").unwrap();
+    let output = artifacts
+        .publish_for_execution(
+            &execution_id,
+            "stdout",
+            "\u{4f60}".repeat(30_000).as_bytes(),
+        )
+        .unwrap();
+    let read = |data_ref: String| {
+        kernel.read(FilesystemReadInput {
+            source: ReadSource::DataRef { data_ref },
+            offset: 0,
+            max_bytes: 65_536,
+            encoding: DataEncoding::Utf8,
+        })
+    };
+    let page = read(output.artifact_ref).unwrap();
+    assert_eq!(page.data.unwrap(), "\u{4f60}".repeat(21_845));
+    assert_eq!(page.returned_bytes, 65_535);
+    assert!(page.truncated);
+    let picture = "dbref:image:10000000-0000-4000-8000-000000000001".to_owned();
+    assert_eq!(read(picture).unwrap_err().code, ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn i8_fs_folders_missing_on_the_way_to_a_new_file_are_created() {
+    let fixture = Fixture::new("missing-folders");
+    let snapshot = capability(RuntimeHost::ApkRuntime);
+    let surface = NativeFilesystemExecutionSurface::new(
+        fixture.root.clone(),
+        FakeArtifacts::default(),
+        FakeCapabilities::new(snapshot.clone()),
+        ProviderToken::AppNative,
+    )
+    .with_primitives(FixturePrimitivePort);
+    let kernel = FilesystemKernel::new(FakeArtifacts::default());
+    for (id, folder) in [(85, "shizuku"), (86, "own")] {
+        let new = |name: &str| fixture.target(&format!("{folder}/a/b/{name}"));
+        let create = FilesystemCall::Write(FilesystemWriteInput::Create {
+            target: new("note.txt"),
+            content: "text".to_owned(),
+            encoding: DataEncoding::Utf8,
+        });
+        // The source does not exist, so nothing is left behind either.
+        let copy = FilesystemCall::Manage(FilesystemManageInput::Copy {
+            source: fixture.target("absent"),
+            destination: new("copy.txt"),
+            recursive: false,
+            overwrite: false,
+        });
+        assert_eq!(filesystem_preflight(&create).unwrap(), Preflight::Positive);
+        if folder == "own" {
+            kernel.execute(copy, None).await.unwrap_err();
+            assert!(!fixture.root.join(folder).exists());
+            kernel.execute(create, None).await.unwrap();
+        } else {
+            assert_eq!(
+                surface
+                    .preflight(FilesystemCandidate::Shizuku, &create)
+                    .unwrap(),
+                Preflight::Positive
+            );
+            surface
+                .claim_and_start(shizuku_execution(&snapshot, id + 10, None, copy))
+                .await
+                .unwrap_err();
+            assert!(!fixture.root.join(folder).exists());
+            surface
+                .claim_and_start(shizuku_execution(&snapshot, id, None, create))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            fs::read(fixture.root.join(folder).join("a/b/note.txt")).unwrap(),
+            b"text"
+        );
+    }
 }

@@ -11,7 +11,6 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,19 +45,13 @@ fun showsRefresh(hasProjection: Boolean, refreshing: Boolean): Boolean = hasProj
 /** S-UI-014: the first authoritative projection is absent, so one centered progress indicator shows. */
 @Composable
 fun RouteLoading(tag: String) {
-    val loading = stringResource(R.string.state_loading)
-    Box(Modifier.fillMaxSize().testTag("$tag:loading"), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.semantics { contentDescription = loading })
-    }
+    Box(Modifier.fillMaxSize().testTag("$tag:loading"), contentAlignment = Alignment.Center) { LoadingCircle() }
 }
 
 /** S-UI-014: a refresh keeps the last projection and shows progress in the owning action area. */
 @Composable
 fun RefreshIndicator(tag: String) {
-    val loading = stringResource(R.string.state_loading)
-    CircularProgressIndicator(
-        Modifier.size(24.dp).semantics { contentDescription = loading }.testTag("$tag:refreshing"),
-    )
+    LoadingCircle(Modifier.testTag("$tag:refreshing"), size = 24.dp)
 }
 
 /** S-UI-014: a query failure with no projection; Retry exists exactly when the same read can repeat. */
@@ -110,9 +103,9 @@ object ReasonText {
     fun resource(token: String?): Int = when (token) {
         "RUNTIME_UNAVAILABLE" -> R.string.reason_runtime_unavailable
         "MCP_LISTENER_FAILED" -> R.string.reason_mcp_listener_failed
+        "SETTING_NOT_SAVED" -> R.string.reason_setting_not_saved
         "PROTOCOL_MISMATCH" -> R.string.reason_protocol_mismatch
         "STORE_UNAVAILABLE" -> R.string.reason_store_unavailable
-        "COMPANION_UNAVAILABLE" -> R.string.reason_companion_unavailable
         "FGS_START_REJECTED" -> R.string.reason_fgs_start_rejected
         "USER_CONSENT_REQUIRED" -> R.string.reason_user_consent_required
         "CLEANUP_UNVERIFIED" -> R.string.reason_cleanup_unverified

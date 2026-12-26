@@ -2,7 +2,9 @@ use crate::{
     AdmittedExecution, ArtifactPort, CapabilityPort, ExecutionCancelOutcome, ExecutionCompletion,
     ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, HostControlPort,
     LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken, RuntimeCore,
-    SynchronousAdmission, TaskAdmission, TaskAdmissionResult, UI_ENVELOPE_LIMIT_BYTES,
+    UI_ENVELOPE_LIMIT_BYTES,
+    next_step::AdvisedReason,
+    public_call::{PublicCall, task_accepted},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use contract::{
@@ -11,7 +13,7 @@ use contract::{
     FilesystemArchiveTaskResult, FilesystemDownloadInput, FilesystemDownloadResult,
     FilesystemInspectInput, FilesystemInspectResult, FilesystemManageInput, FilesystemManageResult,
     FilesystemReadInput, FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult,
-    ManageOperation, MotherTool, ReadSource, Replacement, RequestId, TaskAccepted, True, UuidV4,
+    ManageOperation, MotherTool, ReadSource, Replacement, True,
 };
 use domain::DomainError;
 use domain::{
@@ -56,14 +58,10 @@ pub trait FilesystemPreflightPort {
     ) -> Result<Preflight, DomainError>;
 }
 
-pub async fn handle_filesystem_public<P, A, E, C, H>(
+pub(crate) async fn handle_filesystem_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
-    request_id: RequestId,
-    agent: Option<String>,
-    payload_sha256: String,
+    request: PublicCall,
     call: contract::FilesystemCall,
-    timestamp: String,
-    now_ms: u64,
 ) -> Result<serde_json::Value, crate::ToolFailure>
 where
     P: PersistencePort + 'static,
@@ -88,68 +86,17 @@ where
         };
     };
     let action = filesystem_action(&call);
-    let execution_id = new_uuid()?;
     let payload = ExecutionPayload::FilesystemCall(call.clone());
     if is_filesystem_task(&call) {
-        let task_id = new_uuid()?;
-        let admission = core
-            .admit_task(TaskAdmission {
-                request_id,
-                agent,
-                payload_sha256,
-                task_id: task_id.clone(),
-                execution_id,
-                tool: MotherTool::Filesystem,
-                action: action.to_owned(),
-                route,
-                payload,
-                created_at: timestamp.clone(),
-                settlement_bound_bytes: filesystem_settlement_bound_bytes(),
-                now_ms,
-            })
-            .await?;
-        let admitted_task_id = match admission {
-            TaskAdmissionResult::Admitted(snapshot) => {
-                let core = core.clone();
-                let running_id = snapshot.task_id.clone();
-                let started_at = timestamp.clone();
-                tokio::spawn(async move {
-                    let _ = core.run_task(&running_id, started_at, now_ms).await;
-                });
-                snapshot.task_id
-            }
-            TaskAdmissionResult::Replay(snapshot) => snapshot.task_id,
-        };
-        serde_json::to_value(TaskAccepted {
-            task_id: admitted_task_id,
-        })
-        .map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "Task result encoding failed").into()
-        })
-    } else {
-        core.run_synchronous(
-            SynchronousAdmission {
-                request_id,
-                payload_sha256,
-                execution_id,
-                operation: format!("filesystem.{action}"),
-                route,
-                payload,
-                settlement_bound_bytes: filesystem_settlement_bound_bytes(),
-                now_ms,
-            },
-            timestamp,
-            now_ms,
-        )
-        .await
-        .map_err(crate::ToolFailure::Settled)
+        return task_accepted(
+            request
+                .start_task(core, MotherTool::Filesystem, action, route, payload)
+                .await?,
+        );
     }
-}
-
-/// An inline read or listing may fill the S-CONTRACT-002 frame, so one admitted filesystem call
-/// reserves that frame for its settlement rather than the store's floor.
-pub const fn filesystem_settlement_bound_bytes() -> u64 {
-    UI_ENVELOPE_LIMIT_BYTES as u64
+    request
+        .run(core, format!("filesystem.{action}"), route, payload)
+        .await
 }
 
 fn filesystem_action(call: &contract::FilesystemCall) -> &'static str {
@@ -171,11 +118,6 @@ fn is_filesystem_task(call: &contract::FilesystemCall) -> bool {
                 FilesystemArchiveInput::Extract { .. } | FilesystemArchiveInput::Create { .. }
             )
     )
-}
-
-fn new_uuid() -> Result<UuidV4, DomainError> {
-    UuidV4::parse(uuid::Uuid::new_v4().to_string())
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
 }
 
 #[derive(Debug)]
@@ -204,7 +146,7 @@ pub trait FilesystemFrameworkPort: Send + Sync {
 
 /// The read-only descriptor role the authenticated Android framework surface returns
 /// for one content stream. The role is the canonical wire label declared by the daemon
-/// descriptor vocabulary, so one companion result carries it end to end.
+/// descriptor vocabulary, so one result carries it end to end.
 pub const CONTENT_READ_ROLE: &str = "content";
 
 /// One typed result the Android execution bridge returned for an already-admitted
@@ -216,9 +158,8 @@ pub struct AndroidPrimitiveResult {
 }
 
 /// The transport that carries one already-admitted S-ANDROID-001 typed primitive
-/// request to whichever Android surface owns it, per S-HANDOFF-014. The APK-hosted
-/// surface dispatches in process; the Magisk host dispatches over the authenticated
-/// companion channel. Both reach the same port implementation below.
+/// request to the Android surface that owns it. The App edition dispatches in process; the
+/// root edition has no such surface and refuses.
 pub trait AndroidExecutionDispatch: Send + Sync {
     fn dispatch(
         &self,
@@ -319,6 +260,15 @@ pub trait FilesystemPrimitivePort: Send + Sync {
     }
 
     fn unlink(&self, _execution: &AdmittedExecution, _path: &Path) -> Result<(), DomainError> {
+        Err(unavailable_primitive())
+    }
+
+    /// Removes an empty directory and nothing else.
+    fn remove_directory(
+        &self,
+        _execution: &AdmittedExecution,
+        _path: &Path,
+    ) -> Result<(), DomainError> {
         Err(unavailable_primitive())
     }
 
@@ -804,7 +754,7 @@ fn preflight_existing_mutation(target: &FileTarget) -> Result<bool, DomainError>
 /// is not treated the same way, because scoped storage hides paths from the App that exist.
 fn preflight_destination(target: &FileTarget, overwrite: bool) -> Result<bool, DomainError> {
     let path = preflight_path(target)?;
-    if !preflight_mutation_parent(&path)? {
+    if !preflight_nearest_directory(&path)? {
         return Ok(false);
     }
     match fs::symlink_metadata(&path) {
@@ -833,6 +783,18 @@ fn preflight_mkdir(target: &FileTarget, parents: bool) -> Result<bool, DomainErr
         }
         Err(_) => Ok(false),
     }
+}
+
+/// The folder missing ones on the way to `path` would be created in.
+fn preflight_nearest_directory(path: &Path) -> Result<bool, DomainError> {
+    for ancestor in path.ancestors().skip(1) {
+        match fs::metadata(ancestor) {
+            Ok(_) => return preflight_mutation_directory(ancestor),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 fn preflight_path(target: &FileTarget) -> Result<PathBuf, DomainError> {
@@ -1011,26 +973,14 @@ where
         &'a self,
         execution: AdmittedExecution,
     ) -> PortFuture<'a, Result<ExecutionCompletion, ExecutionFailure>> {
-        let claim = match self.claims.claim(execution.execution_id.clone()) {
-            Ok(claim) => claim,
-            Err(error) => {
-                return Box::pin(async move {
-                    Err(ExecutionFailure {
-                        error,
-                        cleanup_verified: true,
-                    })
-                });
-            }
-        };
-        let claims = self.claims.clone();
         let canonical_base = self.canonical_base.clone();
         let artifacts = self.artifacts.clone();
         let capabilities = self.capabilities.clone();
         let native_provider = self.provider;
         let framework = self.framework.clone();
         let primitives = self.primitives.clone();
-        Box::pin(async move {
-            let result = execute_filesystem(
+        self.claims.run(execution, |execution, claim| async move {
+            execute_filesystem(
                 canonical_base,
                 artifacts,
                 capabilities,
@@ -1040,13 +990,7 @@ where
                 &execution,
                 &claim,
             )
-            .await;
-            let cleanup_verified = match &result {
-                Ok(completion) => completion.cleanup_verified,
-                Err(failure) => failure.cleanup_verified,
-            };
-            claims.finish(&claim, cleanup_verified);
-            result
+            .await
         })
     }
 
@@ -1437,7 +1381,7 @@ fn primitive_preflight_destination<P: FilesystemPrimitivePort>(
     overwrite: bool,
 ) -> Result<bool, DomainError> {
     let path = preflight_path(target)?;
-    if !primitive_preflight_mutation_parent(primitives, execution, &path) {
+    if !primitive_preflight_nearest_directory(primitives, execution, &path) {
         return Ok(false);
     }
     match primitives.lstat(execution, &path) {
@@ -1470,22 +1414,28 @@ fn primitive_preflight_mkdir<P: FilesystemPrimitivePort>(
                     primitives, execution, &path,
                 ));
             }
-            for ancestor in path.ancestors().skip(1) {
-                match primitives.lstat(execution, ancestor) {
-                    Ok(metadata) => {
-                        return Ok(remote_file_type(metadata.mode) == FileType::Directory
-                            && primitive_preflight_mutation_directory(
-                                primitives, execution, ancestor,
-                            ));
-                    }
-                    Err(error) if error.code == ErrorCode::NotFound => continue,
-                    Err(_) => return Ok(false),
-                }
-            }
-            Ok(false)
+            Ok(primitive_preflight_nearest_directory(
+                primitives, execution, &path,
+            ))
         }
         Err(_) => Ok(false),
     }
+}
+
+fn primitive_preflight_nearest_directory<P: FilesystemPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    path: &Path,
+) -> bool {
+    path.ancestors()
+        .skip(1)
+        .find(|ancestor| {
+            !matches!(primitives.lstat(execution, ancestor),
+                Err(error) if error.code == ErrorCode::NotFound)
+        })
+        .is_some_and(|ancestor| {
+            primitive_preflight_mutation_directory(primitives, execution, ancestor)
+        })
 }
 
 fn primitive_preflight_mutation_parent<P: FilesystemPrimitivePort>(
@@ -1541,6 +1491,37 @@ where
     P: FilesystemPrimitivePort,
 {
     cancellation_checkpoint(Some(claim))?;
+    let created = match destination_folder(&call)? {
+        Some(folder) => primitive_create_missing(primitives, execution, &folder, claim)?,
+        None => Vec::new(),
+    };
+    let result = run_shizuku_filesystem(
+        kernel,
+        primitives,
+        execution,
+        call,
+        temporary_directory,
+        claim,
+    )
+    .await;
+    if result.is_err() {
+        primitive_remove_created(primitives, execution, &created);
+    }
+    result
+}
+
+async fn run_shizuku_filesystem<A, P>(
+    kernel: &FilesystemKernel<A>,
+    primitives: &P,
+    execution: &AdmittedExecution,
+    call: contract::FilesystemCall,
+    temporary_directory: Option<&Path>,
+    claim: &crate::LocalExecutionClaim,
+) -> Result<FilesystemExecutionResult, DomainError>
+where
+    A: ArtifactPort,
+    P: FilesystemPrimitivePort,
+{
     match call {
         contract::FilesystemCall::Inspect(input) => {
             validate_inspect_input(&input)?;
@@ -1907,19 +1888,39 @@ fn primitive_mkdir<P: FilesystemPrimitivePort>(
 ) -> Result<(), DomainError> {
     match primitive_optional_metadata(primitives, execution, path)? {
         Some(metadata) if parents && remote_file_type(metadata.mode) == FileType::Directory => {
-            return Ok(());
+            Ok(())
         }
-        Some(_) => {
-            return Err(DomainError::new(
-                ErrorCode::AlreadyExists,
-                "filesystem target already exists",
-            ));
-        }
+        Some(_) => Err(DomainError::new(
+            ErrorCode::AlreadyExists,
+            "filesystem target already exists",
+        )),
         None if !parents => {
-            return primitive_create_directory(primitives, execution, path, 0o777, Some(claim));
+            primitive_create_directory(primitives, execution, path, 0o777, Some(claim))
         }
-        None => {}
+        None => primitive_create_missing(primitives, execution, path, claim).map(|_| ()),
     }
+}
+
+/// A folder that is no longer empty belongs to someone else by now and stays, as does a file that
+/// took its place.
+fn primitive_remove_created<P: FilesystemPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    created: &[PathBuf],
+) {
+    for folder in created.iter().rev() {
+        let _ = primitives.remove_directory(execution, folder);
+    }
+}
+
+/// Creates `path` and every folder missing above it, and names the ones it created, outermost
+/// first.
+fn primitive_create_missing<P: FilesystemPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    path: &Path,
+    claim: &crate::LocalExecutionClaim,
+) -> Result<Vec<PathBuf>, DomainError> {
     let mut missing = Vec::new();
     let mut current = path;
     loop {
@@ -1939,19 +1940,26 @@ fn primitive_mkdir<P: FilesystemPrimitivePort>(
             }
         }
     }
+    let mut created = Vec::new();
     for directory in missing.into_iter().rev() {
-        match primitive_create_directory(primitives, execution, &directory, 0o777, Some(claim)) {
-            Ok(()) => {}
-            Err(error) if error.code == ErrorCode::AlreadyExists => {
-                let metadata = primitives.lstat(execution, &directory)?;
-                if remote_file_type(metadata.mode) != FileType::Directory {
-                    return Err(error);
-                }
+        let step =
+            primitive_create_directory(primitives, execution, &directory, 0o777, Some(claim));
+        match step {
+            Ok(()) => created.push(directory),
+            Err(error)
+                if error.code == ErrorCode::AlreadyExists
+                    && primitives
+                        .lstat(execution, &directory)
+                        .is_ok_and(|metadata| {
+                            remote_file_type(metadata.mode) == FileType::Directory
+                        }) => {}
+            Err(error) => {
+                primitive_remove_created(primitives, execution, &created);
+                return Err(error);
             }
-            Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Ok(created)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2215,8 +2223,14 @@ fn copy_with_claim<R: Read, W: Write>(
 
 /// Shared storage cannot swap two files, and only a swap shows that the file replaced is the one
 /// that was read.
-pub(crate) const NO_EXCHANGE: &str =
-    "this storage cannot replace an existing file in one checked step";
+pub(crate) const NO_EXCHANGE: AdvisedReason = AdvisedReason {
+    reason: "this storage cannot replace an existing file in one checked step",
+    guidance: concat!(
+        "Nothing was changed. Shared storage (/sdcard) only takes new files here: create the new ",
+        "version under another name, or, when the old one is no longer needed, delete it first and ",
+        "then create it again."
+    ),
+};
 
 fn primitive_publish_path<P: FilesystemPrimitivePort>(
     primitives: &P,
@@ -2250,7 +2264,7 @@ fn primitive_publish_path<P: FilesystemPrimitivePort>(
             .rename_atomic(execution, source, destination, destination_exists)
             .map_err(|error| {
                 if destination_exists && error.code == ErrorCode::Unsupported {
-                    DomainError::new(ErrorCode::Unsupported, NO_EXCHANGE)
+                    DomainError::new(ErrorCode::Unsupported, NO_EXCHANGE.reason)
                 } else {
                     error
                 }
@@ -2615,7 +2629,12 @@ fn primitive_archive_create<P: FilesystemPrimitivePort>(
     require_path(&destination)?;
     let destination_path = normalize_absolute_path(&destination.value)?;
     reject_virtual_mutation(&destination_path)?;
-    primitive_validate_destination(primitives, execution, &destination_path, overwrite)?;
+    let folder = destination_path
+        .parent()
+        .ok_or_else(|| DomainError::invalid("filesystem destination has no parent"))?;
+    if primitive_optional_metadata(primitives, execution, folder)?.is_some() {
+        primitive_validate_destination(primitives, execution, &destination_path, overwrite)?;
+    }
     fs::create_dir_all(temporary_directory).map_err(fs_error)?;
     let staged_sources = temporary_directory.join("archive-sources");
     let _ = fs::remove_dir_all(&staged_sources);
@@ -2643,26 +2662,34 @@ fn primitive_archive_create<P: FilesystemPrimitivePort>(
     };
     cancellation_checkpoint(Some(claim))?;
     let (expected_size, expected_digest) = hash_file(&temporary, Some(claim))?;
-    primitive_validate_destination(primitives, execution, &destination_path, overwrite)?;
-    let mut file = File::open(&temporary).map_err(fs_error)?;
-    let written = primitive_publish_reader(
-        primitives,
-        execution,
-        &mut file,
-        &destination_path,
-        0o666,
-        overwrite,
-        claim,
-        true,
-    )?;
-    let (mut published_file, _) = primitive_open_regular(primitives, execution, &destination_path)?;
-    let (verified_size, verified_digest) = hash_reader(&mut published_file, Some(claim))?;
-    if written != expected_size
-        || verified_size != expected_size
-        || verified_digest != expected_digest
-    {
-        return Err(postcondition_error());
-    }
+    let created = primitive_create_missing(primitives, execution, folder, claim)?;
+    let published = (|| {
+        primitive_validate_destination(primitives, execution, &destination_path, overwrite)?;
+        let mut file = File::open(&temporary).map_err(fs_error)?;
+        let written = primitive_publish_reader(
+            primitives,
+            execution,
+            &mut file,
+            &destination_path,
+            0o666,
+            overwrite,
+            claim,
+            true,
+        )?;
+        let (mut published_file, _) =
+            primitive_open_regular(primitives, execution, &destination_path)?;
+        let (verified_size, verified_digest) = hash_reader(&mut published_file, Some(claim))?;
+        if written != expected_size
+            || verified_size != expected_size
+            || verified_digest != expected_digest
+        {
+            return Err(postcondition_error());
+        }
+        Ok(written)
+    })();
+    let written = published.inspect_err(|_| {
+        primitive_remove_created(primitives, execution, &created);
+    })?;
     Ok(FilesystemArchiveTaskResult::Create {
         destination,
         entries_archived,
@@ -3139,6 +3166,23 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
         claim: Option<&crate::LocalExecutionClaim>,
     ) -> Result<FilesystemExecutionResult, DomainError> {
         cancellation_checkpoint(claim)?;
+        let created = match destination_folder(&call)? {
+            Some(folder) => create_missing_folders(&folder)?,
+            None => Vec::new(),
+        };
+        let result = self.run(call, temporary_directory, claim).await;
+        if result.is_err() {
+            remove_created_folders(&created);
+        }
+        result
+    }
+
+    async fn run(
+        &self,
+        call: contract::FilesystemCall,
+        temporary_directory: Option<&Path>,
+        claim: Option<&crate::LocalExecutionClaim>,
+    ) -> Result<FilesystemExecutionResult, DomainError> {
         match call {
             contract::FilesystemCall::Inspect(input) => synchronous_result(self.inspect(input)?),
             contract::FilesystemCall::Read(input) => synchronous_result(self.read(input)?),
@@ -3151,7 +3195,7 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                         "filesystem Task has no temp owner",
                     )
                 })?;
-                self.download_inner(input, temporary, claim)
+                self.download(input, temporary, claim)
                     .await
                     .map(contract::TaskTerminalResult::FilesystemDownload)
                     .map(FilesystemExecutionResult::Task)
@@ -3171,7 +3215,7 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                             "filesystem Task has no temp owner",
                         )
                     })?;
-                    self.archive_extract_inner(target, destination, overwrite, temporary, claim)
+                    self.archive_extract(target, destination, overwrite, temporary, claim)
                         .map(contract::TaskTerminalResult::FilesystemArchive)
                         .map(FilesystemExecutionResult::Task)
                 }
@@ -3187,16 +3231,9 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                             "filesystem Task has no temp owner",
                         )
                     })?;
-                    self.archive_create_inner(
-                        sources,
-                        destination,
-                        format,
-                        overwrite,
-                        temporary,
-                        claim,
-                    )
-                    .map(contract::TaskTerminalResult::FilesystemArchive)
-                    .map(FilesystemExecutionResult::Task)
+                    self.archive_create(sources, destination, format, overwrite, temporary, claim)
+                        .map(contract::TaskTerminalResult::FilesystemArchive)
+                        .map(FilesystemExecutionResult::Task)
                 }
             },
         }
@@ -3255,10 +3292,11 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                 (Box::new(file), regular_size(&metadata))
             }
             ReadSource::DataRef { data_ref } => {
-                if !data_ref.starts_with("dbref:data:") {
-                    return Err(DomainError::invalid(
-                        "filesystem.read data_ref is not a data artifact",
-                    ));
+                if !["data", "stdout", "stderr"]
+                    .iter()
+                    .any(|kind| data_ref.starts_with(&format!("dbref:{kind}:")))
+                {
+                    return Err(DomainError::invalid(READ_REF_KIND));
                 }
                 let bytes = self.artifacts.open(data_ref)?;
                 let size = bytes.len() as u64;
@@ -3315,6 +3353,13 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
             .map_err(fs_error)?;
         let has_more_bytes = selected.len() > capacity;
         selected.truncate(capacity);
+        if input.encoding == DataEncoding::Utf8 && has_more_bytes {
+            // The next page starts with the character that this one would cut.
+            selected.truncate(whole_characters(&selected));
+            if selected.is_empty() {
+                return Err(DomainError::invalid(READ_BELOW_CHARACTER));
+            }
+        }
         let returned_bytes = selected.len() as u64;
         let truncated = has_more_bytes
             || total_size.is_some_and(|size| {
@@ -3325,7 +3370,11 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
             });
         let sha256 = (input.offset == 0 && !truncated).then(|| sha256(&selected));
         let encoded = match input.encoding {
-            DataEncoding::Utf8 => std::str::from_utf8(&selected).map(str::to_owned).ok(),
+            DataEncoding::Utf8 => Some(
+                std::str::from_utf8(&selected)
+                    .map_err(|_| DomainError::invalid(READ_NOT_TEXT))?
+                    .to_owned(),
+            ),
             DataEncoding::Base64 => Some(BASE64.encode(&selected)),
         };
         let inline = encoded.filter(|data| inline_result_fits(data, returned_bytes, total_size));
@@ -3491,14 +3540,6 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
         &self,
         input: FilesystemDownloadInput,
         temporary_directory: &Path,
-    ) -> Result<FilesystemDownloadResult, DomainError> {
-        self.download_inner(input, temporary_directory, None).await
-    }
-
-    async fn download_inner(
-        &self,
-        input: FilesystemDownloadInput,
-        temporary_directory: &Path,
         claim: Option<&crate::LocalExecutionClaim>,
     ) -> Result<FilesystemDownloadResult, DomainError> {
         cancellation_checkpoint(claim)?;
@@ -3577,24 +3618,6 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
         format: contract::ArchiveFormat,
         overwrite: bool,
         temporary_directory: &Path,
-    ) -> Result<FilesystemArchiveTaskResult, DomainError> {
-        self.archive_create_inner(
-            sources,
-            destination,
-            format,
-            overwrite,
-            temporary_directory,
-            None,
-        )
-    }
-
-    fn archive_create_inner(
-        &self,
-        sources: Vec<FileTarget>,
-        destination: FileTarget,
-        format: contract::ArchiveFormat,
-        overwrite: bool,
-        temporary_directory: &Path,
         claim: Option<&crate::LocalExecutionClaim>,
     ) -> Result<FilesystemArchiveTaskResult, DomainError> {
         cancellation_checkpoint(claim)?;
@@ -3603,6 +3626,7 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
         }
         require_path(&destination)?;
         let destination_path = normalize_absolute_path(&destination.value)?;
+        reject_virtual_mutation(&destination_path)?;
         let mut source_paths = Vec::with_capacity(sources.len());
         for source in &sources {
             require_path(source)?;
@@ -3618,12 +3642,23 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                 contract::ArchiveFormat::TarGz => create_tar(&source_paths, &temporary, true)?,
             };
             let (expected_size, expected_digest) = hash_file(&temporary, claim)?;
-            publish_with_claim(claim, || {
+            let created = match destination_path.parent() {
+                Some(folder) => create_missing_folders(folder)?,
+                None => Vec::new(),
+            };
+            let published = publish_with_claim(claim, || {
                 publish_file(&temporary, &destination_path, overwrite)
-            })?;
-            let (verified_size, verified_digest) = hash_file(&destination_path, claim)?;
-            if verified_size != expected_size || verified_digest != expected_digest {
-                return Err(postcondition_error());
+            })
+            .and_then(|_| hash_file(&destination_path, claim))
+            .and_then(|(verified_size, verified_digest)| {
+                if verified_size != expected_size || verified_digest != expected_digest {
+                    return Err(postcondition_error());
+                }
+                Ok(())
+            });
+            if let Err(error) = published {
+                remove_created_folders(&created);
+                return Err(error);
             }
             Ok(FilesystemArchiveTaskResult::Create {
                 destination,
@@ -3639,16 +3674,6 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
     }
 
     pub fn archive_extract(
-        &self,
-        target: FileTarget,
-        destination: FileTarget,
-        overwrite: bool,
-        temporary_directory: &Path,
-    ) -> Result<FilesystemArchiveTaskResult, DomainError> {
-        self.archive_extract_inner(target, destination, overwrite, temporary_directory, None)
-    }
-
-    fn archive_extract_inner(
         &self,
         target: FileTarget,
         destination: FileTarget,
@@ -3817,6 +3842,7 @@ async fn download_to_temporary(
         .map_err(fs_error)?;
     let mut digest = Sha256::new();
     let total = response.content_length();
+    let progress = claim.map(|claim| crate::progress::Tracked::transfer(claim.execution_id()));
     let mut size = 0_u64;
     while let Some(chunk) = response
         .chunk()
@@ -3829,6 +3855,9 @@ async fn download_to_temporary(
             .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "download size overflow"))?;
         output.write_all(&chunk).map_err(fs_error)?;
         digest.update(&chunk);
+        if let Some(progress) = &progress {
+            progress.received(size, total);
+        }
     }
     output.sync_all().map_err(fs_error)?;
     Ok((
@@ -4026,6 +4055,20 @@ fn modified_at(metadata: &fs::Metadata) -> Option<String> {
     Some(timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
+const READ_REF_KIND: &str =
+    "filesystem.read takes a data_ref, stdout_ref or stderr_ref that a result gave";
+const READ_NOT_TEXT: &str = "the bytes from this offset are not UTF-8 text; read them with encoding=base64, or, if the source is text, use the previous offset plus its returned_bytes";
+const READ_BELOW_CHARACTER: &str =
+    "max_bytes is smaller than the character at this offset; use at least 4";
+
+/// How many bytes are left without a character that is cut off at the end.
+pub(crate) fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        _ => bytes.len(),
+    }
+}
+
 fn inline_result_fits(data: &str, returned_bytes: u64, total_size: Option<u64>) -> bool {
     let result = FilesystemReadResult {
         data: Some(data.to_owned()),
@@ -4193,6 +4236,56 @@ fn copy_selinux_context(source: &Path, target: &File) -> Result<(), DomainError>
         // there does. Any other refusal is a real one.
         Err(Errno::NOTSUP) => Ok(()),
         Err(error) => Err(rustix_fs_error(error)),
+    }
+}
+
+/// The folder a call puts a new file into; missing folders on the way to it are created. Creating an
+/// archive makes them itself once it is written, or they would be in it when they lie in a source.
+fn destination_folder(call: &contract::FilesystemCall) -> Result<Option<PathBuf>, DomainError> {
+    use contract::FilesystemCall;
+    let destination = match call {
+        FilesystemCall::Write(FilesystemWriteInput::Create { target, .. }) => target,
+        FilesystemCall::Manage(
+            FilesystemManageInput::Copy { destination, .. }
+            | FilesystemManageInput::Move { destination, .. },
+        )
+        | FilesystemCall::Archive(FilesystemArchiveInput::Extract { destination, .. }) => {
+            destination
+        }
+        FilesystemCall::Download(input) => &input.destination,
+        _ => return Ok(None),
+    };
+    require_path(destination)?;
+    let path = normalize_absolute_path(&destination.value)?;
+    reject_virtual_mutation(&path)?;
+    Ok(path.parent().map(Path::to_path_buf))
+}
+
+/// Creates `folder` and every folder missing above it, and names the ones it created, outermost
+/// first.
+pub fn create_missing_folders(folder: &Path) -> Result<Vec<PathBuf>, DomainError> {
+    let missing = folder
+        .ancestors()
+        .take_while(|ancestor| !ancestor.exists())
+        .collect::<Vec<_>>();
+    let mut created = Vec::new();
+    for directory in missing.into_iter().rev() {
+        match fs::create_dir(directory) {
+            Ok(()) => created.push(directory.to_path_buf()),
+            Err(_) if directory.is_dir() => {}
+            Err(error) => {
+                remove_created_folders(&created);
+                return Err(fs_error(error));
+            }
+        }
+    }
+    Ok(created)
+}
+
+/// A folder that is no longer empty belongs to someone else by now and stays.
+pub fn remove_created_folders(created: &[PathBuf]) {
+    for folder in created.iter().rev() {
+        let _ = fs::remove_dir(folder);
     }
 }
 

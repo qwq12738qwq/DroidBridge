@@ -149,12 +149,16 @@ impl<F: FilesystemPreflightPort, C, N, V, D> FilesystemPreflightPort
 impl<F: ExecutionPort, C: ExecutionPort, N: ExecutionPort, V: ExecutionPort, D: ExecutionPort>
     ExecutionPort for CompositeExecutionSurface<F, C, N, V, D>
 {
-    fn is_for_second_screen(&self, call: &contract::VisualCall, offered: bool) -> bool {
+    fn is_for_second_screen(
+        &self,
+        call: &contract::VisualCall,
+        offered: bool,
+    ) -> Result<bool, DomainError> {
         self.visual.is_for_second_screen(call, offered)
     }
 
-    fn stop_main_screen(&self) {
-        self.visual.stop_main_screen();
+    fn stop_main_screen(&self, caller: &str) {
+        self.visual.stop_main_screen(caller);
     }
 
     fn claim_and_start<'a>(

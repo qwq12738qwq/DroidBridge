@@ -37,10 +37,13 @@ pub(crate) struct McpSettings {
     schema_version: u32,
     pub(crate) enabled: bool,
     pub(crate) token: String,
+    /// The user's own port; none for the edition's.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "bind_port")]
+    pub(crate) port: Option<u16>,
+    /// The host Local MCP listens on; loopback when absent. A fork release wrote this port as
+    /// `bind_port`, which `port` still accepts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bind_host: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) bind_port: Option<u16>,
 }
 
 pub(crate) fn is_loopback_mcp_host(host: &str) -> bool {
@@ -187,7 +190,7 @@ impl ConnectionSettings {
                     enabled: false,
                     token: crate::random_token(),
                     bind_host: None,
-                    bind_port: None,
+                    port: None,
                 };
                 self.commit_mcp(&settings)?;
                 Ok(settings)

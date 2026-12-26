@@ -17,12 +17,21 @@ data class ActivityEntry(
     val tool: String,
     val action: String,
     val outcome: ActivityOutcome,
+    /** The Task the call started, which tells how the work itself ended. */
+    val taskId: String? = null,
 )
 
+/** The calls, newest first, and when the user last cleared them. */
+data class ActivityLog(val entries: List<ActivityEntry>, val clearedAtEpochMs: Long? = null)
+
 object ActivityReplies {
-    /** The entries, newest first, or null for `{error}` or a malformed reply. */
-    fun entries(reply: String): List<ActivityEntry>? = runCatching {
-        Json.parseToJsonElement(reply).jsonObject.getValue("entries").jsonArray.map { it.jsonObject.entry() }
+    /** Null for `{error}` or a malformed reply. */
+    fun log(reply: String): ActivityLog? = runCatching {
+        val facts = Json.parseToJsonElement(reply).jsonObject
+        ActivityLog(
+            facts.getValue("entries").jsonArray.map { it.jsonObject.entry() },
+            facts["cleared_at_epoch_ms"]?.let { requireNotNull((it as JsonPrimitive).longOrNull) },
+        )
     }.getOrNull()
 
     private fun JsonObject.entry(): ActivityEntry {
@@ -38,6 +47,7 @@ object ActivityReplies {
                 "unknown" -> ActivityOutcome.Unknown
                 else -> error("outcome")
             },
+            taskId = if ("task_id" in this) string("task_id") else null,
         )
     }
 
