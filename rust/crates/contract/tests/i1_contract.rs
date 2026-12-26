@@ -90,7 +90,7 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
         16
     );
     assert_eq!(serde_json::to_value(TaskState::Created).unwrap(), "created");
-    assert_eq!(metadata["actions"].as_array().unwrap().len(), 35);
+    assert_eq!(metadata["actions"].as_array().unwrap().len(), 31);
     assert_eq!(
         metadata["result_schema_bindings"]
             .as_object()
@@ -144,7 +144,7 @@ fn i1_g03_generated_schemas_are_byte_deterministic() {
     let first = generated_artifacts();
     let second = generated_artifacts();
     assert_eq!(first, second);
-    assert_eq!(first.len(), 4);
+    assert_eq!(first.len(), 3);
     for artifact in first {
         let path = repository_root()
             .join(GENERATED_ROOT)
@@ -165,7 +165,7 @@ fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
             .iter()
             .filter(|spec| spec.automation_compatible)
             .count(),
-        9
+        8
     );
 
     let coordinate: PublicRequest = serde_json::from_value(request(json!({

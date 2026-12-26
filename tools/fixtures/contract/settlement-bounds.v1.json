@@ -42,22 +42,6 @@
     },
     {
       "maximum_escaped_terminal_bytes": 262144,
-      "operation": "network.inspect"
-    },
-    {
-      "maximum_escaped_terminal_bytes": 262144,
-      "operation": "network.capture"
-    },
-    {
-      "maximum_escaped_terminal_bytes": 262144,
-      "operation": "network.packet"
-    },
-    {
-      "maximum_escaped_terminal_bytes": 262144,
-      "operation": "network.diagnose"
-    },
-    {
-      "maximum_escaped_terminal_bytes": 262144,
       "operation": "visual.observe"
     },
     {

@@ -204,13 +204,6 @@ impl HelperPort {
             .request(&serde_json::json!({"operation": "display_snapshot"}))
     }
 
-    /// The default network's DNS servers as `{"dns":[{"server":...}]}`.
-    pub(crate) fn network_dns(&self) -> Result<Value, DomainError> {
-        self.published()?
-            .connection
-            .request(&serde_json::json!({"operation": "network_dns"}))
-    }
-
     /// Encodes the image at [source] as the bounded JPEG at [output], cropped to [region].
     pub(crate) fn image_transform(
         &self,

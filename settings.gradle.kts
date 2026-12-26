@@ -15,6 +15,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "DroidBridge"
-include(":standalone")
 include(":ui-common")
 include(":root-frontend")

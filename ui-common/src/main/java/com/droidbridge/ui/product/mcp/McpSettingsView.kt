@@ -11,8 +11,8 @@ import kotlinx.serialization.json.longOrNull
 const val MCP_PROTOCOL_VERSION = "2026-07-28"
 
 /**
- * The prompt a user hands an AI agent so it connects itself to Local MCP. The localized template
- * takes the endpoint (%1$s), its port for `adb forward` (%2$s) and the bearer token (%3$s).
+ * The root edition prompt a user hands an AI agent so it connects itself to Local MCP. The
+ * localized template takes the endpoint (%1$s), its port (%2$s) and the bearer token (%3$s).
  */
 object McpSetupPrompt {
     /** Returns null when the endpoint names no usable port. */
@@ -22,7 +22,7 @@ object McpSetupPrompt {
         return String.format(java.util.Locale.ROOT, template, endpoint, port.toString(), token)
     }
 
-    /** Loopback endpoints keep the adb-forward setup prompt; LAN endpoints connect directly. */
+    /** Loopback and LAN endpoints use the root-only setup prompt; neither needs adb. */
     fun isLoopbackEndpoint(endpoint: String): Boolean =
         runCatching {
             val host = java.net.URI(endpoint).host.orEmpty()

@@ -22,11 +22,11 @@ $stages = @(
     @(
         @{ Steps = @(
             (Step 'Android unit tests and lint' '.' $gradle @(
-                ':ui-common:testDebugUnitTest', ':standalone:testDebugUnitTest',
-                ':ui-common:lintDebug', ':standalone:lintDebug', ':root-frontend:lintDebug', '--console=plain'))
+                ':ui-common:testDebugUnitTest',
+                ':ui-common:lintDebug', ':root-frontend:lintDebug', '--console=plain'))
         ) },
         @{ Steps = @(
-            (Step 'Android clippy (daemon, app_native)' 'rust' 'cargo' ($clippy + @('-p', 'daemon', '-p', 'app_native',
+            (Step 'Android clippy (daemon, exec_guard)' 'rust' 'cargo' ($clippy + @('-p', 'daemon', '-p', 'exec_guard',
                 '--all-targets', '--features', 'daemon/debug-module', '--', '-D', 'warnings'))),
             (Step 'Android clippy (runtime)' 'rust' 'cargo' ($clippy + @('-p', 'runtime', '--', '-D', 'warnings')))
         ) },

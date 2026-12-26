@@ -61,30 +61,6 @@
       "tool": "command"
     },
     {
-      "action": "inspect",
-      "automation_compatible": false,
-      "capability_requirement": "network.inspect",
-      "tool": "network"
-    },
-    {
-      "action": "capture",
-      "automation_compatible": false,
-      "capability_requirement": "network.capture",
-      "tool": "network"
-    },
-    {
-      "action": "packet",
-      "automation_compatible": false,
-      "capability_requirement": "dynamic",
-      "tool": "network"
-    },
-    {
-      "action": "diagnose",
-      "automation_compatible": true,
-      "capability_requirement": "dynamic",
-      "tool": "network"
-    },
-    {
       "action": "observe",
       "automation_compatible": false,
       "capability_requirement": "dynamic",
@@ -353,22 +329,6 @@
     ],
     "filesystem.write": [
       "result.filesystem.write"
-    ],
-    "network.capture": [
-      "result.network.capture.start",
-      "result.network.capture.read",
-      "result.network.capture.terminal"
-    ],
-    "network.diagnose": [
-      "result.network.diagnose"
-    ],
-    "network.inspect": [
-      "result.network.inspect"
-    ],
-    "network.packet": [
-      "result.network.packet.decode",
-      "result.network.packet.build",
-      "result.network.packet.inject"
     ],
     "task_control.cancel": [
       "result.task_control.snapshot"

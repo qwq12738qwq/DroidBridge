@@ -25,19 +25,12 @@ function Require-Pattern([string]$Text, [string]$Pattern, [string]$Message) {
     if ($Text -notmatch $Pattern) { Fail $Message }
 }
 
-# Kotlin dependency direction. The shared UI library knows neither edition, and inside the
-# standalone App the UI never reaches the Runtime host or its executors directly.
-$standalone = 'standalone/src/main/java/com/droidbridge/standalone'
-$sourceRoots = @('ui-common/src/main/java', 'standalone/src/main/java', 'root-frontend/src/main/java') | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) }
-$standaloneSources = '\standalone\src\main\java\com\droidbridge\standalone'
-$sharedScreens = @('automation', 'common', 'diagnostics', 'home', 'maintenance', 'mcp', 'navigation', 'settings', 'tasks', 'theme') | ForEach-Object { "com.droidbridge.ui.$_." }
+# Kotlin dependency direction. The shared UI library knows no edition, while the root frontend
+# owns the root-only views and never reaches into the removed non-root module.
+$sourceRoots = @('ui-common/src/main/java', 'root-frontend/src/main/java') | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) }
 $rules = @(
     @{ Path='\ui-common\'; Forbidden=@('com.droidbridge.standalone', 'com.droidbridge.root', 'rikka.shizuku') },
-    @{ Path='\root-frontend\'; Forbidden=@('com.droidbridge.standalone', 'rikka.shizuku') },
-    @{ Path="$standaloneSources\ui\"; Forbidden=@('com.droidbridge.standalone.runtimehost', 'com.droidbridge.standalone.execution', 'rikka.shizuku') },
-    @{ Path="$standaloneSources\product\"; Forbidden=@('com.droidbridge.standalone.runtimehost', 'com.droidbridge.standalone.execution', 'rikka.shizuku') },
-    @{ Path="$standaloneSources\runtimehost\"; Forbidden=@('androidx.compose', 'com.droidbridge.standalone.ui', 'com.droidbridge.standalone.product.update') + $sharedScreens },
-    @{ Path="$standaloneSources\execution\"; Forbidden=@('androidx.compose', 'com.droidbridge.standalone.ui', 'com.droidbridge.standalone.product.update') + $sharedScreens }
+    @{ Path='\root-frontend\'; Forbidden=@('com.droidbridge.standalone', 'rikka.shizuku') }
 )
 foreach ($base in $sourceRoots) {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $base) -Recurse -File -Filter '*.kt') {
@@ -54,13 +47,13 @@ foreach ($base in $sourceRoots) {
 }
 
 # Rust crates remain inside the approved dependency DAG.
-$allowedCrates = @('app_native', 'contract', 'daemon', 'domain', 'persistence', 'runtime', 'supervisor')
+$allowedCrates = @('contract', 'daemon', 'domain', 'exec_guard', 'persistence', 'runtime', 'supervisor')
 $allowedEdges = @{
     contract=@()
     domain=@('contract')
     runtime=@('contract', 'domain')
     persistence=@('contract', 'domain', 'runtime')
-    app_native=@('contract', 'domain', 'runtime', 'persistence')
+    exec_guard=@('persistence')
     daemon=@('contract', 'domain', 'runtime', 'persistence')
     supervisor=@('contract', 'domain', 'persistence')
 }
@@ -94,27 +87,18 @@ function Require-Owners([string]$Pattern, [string[]]$Owners, [string]$Fact) {
     if (($found -join ', ') -ne (($Owners | Sort-Object) -join ', ')) { Fail "$Fact belongs to $($Owners -join ', '), found in: $($found -join ', ')" }
 }
 
-# What a crash left behind is judged once, for both editions.
+# What a crash left behind is judged once, in the shared persistence owner.
 Require-Owners '\bstruct\s+(?:GuardRecoveryPlan|CleanGuardRecord)\b' @('persistence/src/recovery.rs') 'guard recovery'
 
-# The guard program is started in one way, so what it inherits cannot differ between editions.
-Require-Owners '"--lifetime-fd"' @('app_native/src/bin/droidbridge_exec_guard.rs', 'persistence/src/guarded_run.rs') 'starting the guard'
+# The guard program is started in one way, and the root build owns its executable crate.
+Require-Owners '"--lifetime-fd"' @('exec_guard/src/main.rs', 'persistence/src/guarded_run.rs') 'starting the guard'
 
-# Commands mean the same in both editions. Each surface runs only the identities it owns: it refuses
-# another one, and neither changes its own identity nor forwards the request to get there.
-Require-Owners '\bimpl\s+CommandProcessPort\s+for\b' @('app_native/src/command.rs', 'daemon/src/command.rs') 'a command surface'
-Reject-Pattern (Read-Source 'rust/crates/app_native/src/command.rs') '\bset(?:res)?[ug]id\b' 'the App changes its identity for a command'
+# The root surface runs only the root identity: it refuses another one, and never changes its
+# own identity or forwards the request to get there.
+Require-Owners '\bimpl\s+CommandProcessPort\s+for\b' @('daemon/src/command.rs') 'a command surface'
 $daemonCommand = Read-Source 'rust/crates/daemon/src/command.rs'
 Reject-Pattern $daemonCommand '\bset(?:res)?[ug]id\b' 'the daemon changes its identity for a command'
 Reject-Pattern $daemonCommand '\b(?:App|Shizuku)Process(?:Start|Cancel)\b' 'the daemon forwards a command to the App'
 Require-Pattern $daemonCommand '\bvalidate_command_process_request\(\s*&request,\s*RunAs::Root\s*\)' 'the daemon runs a command as another identity than root'
-
-# One published snapshot says whether the Runtime is running, for which fence and why not.
-$hostController = Read-Source "$standalone/runtimehost/RuntimeHostController.kt"
-Require-Pattern $hostController '\bAtomicReference\(\s*RuntimeSessionState\(' 'the Runtime session is not one snapshot'
-Reject-Pattern $hostController '(?m)^\s*private\s+val\s+(?:started|host|activeFence|startFailure)\s*=\s*Atomic' 'the Runtime session is split across atomics'
-
-# ShizukuController owns the connection; what runs over it has its own classes.
-Reject-Pattern (Read-Source "$standalone/execution/shizuku/ShizukuController.kt") '\bfun\s+(?:execute\w|package|prepareProof|settleProof|createGuardIo|readBounded)' 'ShizukuController runs a tool'
 
 Write-Output 'Architecture checks OK'

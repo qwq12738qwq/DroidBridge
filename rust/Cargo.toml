@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/contract", "crates/domain", "crates/runtime", "crates/persistence", "crates/app_native", "crates/daemon", "crates/supervisor"]
+members = ["crates/contract", "crates/domain", "crates/runtime", "crates/persistence", "crates/exec_guard", "crates/daemon", "crates/supervisor"]
 
 [workspace.package]
 version = "0.9.6-qwq1.0"

@@ -39,7 +39,6 @@ pub(crate) enum PackageRootPrimitive {
 /// this boundary; no caller-supplied shell command reaches it.
 pub(crate) enum VisualRootPrimitive {
     ScreenshotPng,
-    HierarchyDump { output: PathBuf, apk: PathBuf },
 }
 
 impl RootCommandGuard {
@@ -245,7 +244,6 @@ impl RootCommandGuard {
         output: Option<&fs::File>,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
-        let reads_controls = matches!(primitive, VisualRootPrimitive::HierarchyDump { .. });
         let (program, arguments, timeout_ms, max_output_bytes, requires_output) = match primitive {
             VisualRootPrimitive::ScreenshotPng => (
                 "/system/bin/screencap",
@@ -253,18 +251,6 @@ impl RootCommandGuard {
                 5_000,
                 8 * 1_024 * 1_024,
                 true,
-            ),
-            VisualRootPrimitive::HierarchyDump { output, apk } => (
-                "/system/bin/app_process",
-                vec![
-                    format!("-Djava.class.path={}", apk.to_string_lossy()),
-                    "/system/bin".to_owned(),
-                    "com.droidbridge.helper.DroidBridgeHierarchyChild".to_owned(),
-                    output.to_string_lossy().into_owned(),
-                ],
-                15_000,
-                1_048_576,
-                false,
             ),
         };
         if requires_output != output.is_some() {
@@ -316,13 +302,7 @@ impl RootCommandGuard {
                 Ok(())
             }
             CommandProcessCause::Exited => Err(ExecutionFailure {
-                error: if reads_controls
-                    && settlement.outcome.exit_code == Some(runtime::SCREEN_READER_BUSY_EXIT)
-                {
-                    runtime::screen_reader_busy()
-                } else {
-                    DomainError::new(ErrorCode::IoError, "visual root primitive failed")
-                },
+                error: DomainError::new(ErrorCode::IoError, "visual root primitive failed"),
                 cleanup_verified: settlement.cleanup_verified,
             }),
         }

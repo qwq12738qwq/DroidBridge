@@ -14,8 +14,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zephyr7030/DroidBridge/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/zephyr7030/DroidBridge"></a>
-  <a href="https://github.com/zephyr7030/DroidBridge/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/zephyr7030/DroidBridge/total?label=downloads"></a>
+  <a href="https://github.com/qwq12738qwq/DroidBridge/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/qwq12738qwq/DroidBridge"></a>
+  <a href="https://github.com/qwq12738qwq/DroidBridge/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/qwq12738qwq/DroidBridge/total?label=downloads"></a>
   <img alt="Android 13–17" src="https://img.shields.io/badge/Android-13%E2%80%9317-3DDC84">
   <a href="LICENSE"><img alt="License: Apache-2.0-NC" src="https://img.shields.io/badge/license-Apache--2.0--NC-blue"></a>
   <a href="LICENSE-UPSTREAM"><img alt="Upstream license: Apache-2.0" src="https://img.shields.io/badge/upstream-Apache--2.0-blue"></a>
@@ -61,8 +61,7 @@ You need Android 13 to 17. Pick an edition:
 
 | | For | Download |
 |---|---|---|
-| **DroidBridge** | Phones without root. Add [Shizuku](https://shizuku.rikka.app/) to get the second screen and shell commands | `arm64-v8a.apk` from the [latest release](https://github.com/zephyr7030/DroidBridge/releases/latest), or `x86_64.apk` for emulators and ChromeOS |
-| **Root edition** | arm64 phones rooted with Magisk, KernelSU or APatch. Runs on its own in the background and starts at boot | `droidbridge-magisk-<version>.zip` from the newest [`magisk-v` release](https://github.com/zephyr7030/DroidBridge/releases?q=magisk-v&expanded=true) |
+| **Root edition** | arm64 phones rooted with Magisk, KernelSU or APatch. Runs on its own in the background and starts at boot | `droidbridge-magisk-<version>.zip` from the newest [`magisk-v` release](https://github.com/qwq12738qwq/DroidBridge/releases?q=magisk-v&expanded=true) |
 
 - **DroidBridge:** install the APK and open it. Later versions arrive on the app's **Updates** page.
 - **Root edition:** install the ZIP in your root manager, reboot, then open **DroidBridge Root**, which comes with the module. Your root manager offers later versions; from 0.8.5 on, they need no reboot.

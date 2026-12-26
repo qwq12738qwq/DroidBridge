@@ -9,10 +9,6 @@ use crate::{
     magisk_guard_recovery::{
         FilesystemMagiskGuardRecovery, execute_guard_recovery, probe_root_guard,
     },
-    network::{
-        MagiskCaptureBackend, MagiskNetworkSource, NativeNetworkDefaultEventSource,
-        NativeNetworkPort,
-    },
     recycle::CleanupWatch,
     reprobe_families,
     screen_process::ScreenProcess,
@@ -34,9 +30,9 @@ use persistence::{
 use runtime::{
     ApkCapabilityPort, ApkRuntimeVertical, AutomationScheduler, BoottimeClock, CapabilityPort,
     CompositeExecutionSurface, HostControlPort, NativeAndroidExecutionSurface,
-    NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface,
-    NativeVisualExecutionSurface, NotificationEvents, ProviderToken, RecoveryProof, RuntimeCore,
-    StopControls, VerticalEnvironment,
+    NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeVisualExecutionSurface,
+    NotificationEvents, ProviderToken, RecoveryProof, RuntimeCore, StopControls,
+    UnavailableExecutionDelegate, VerticalEnvironment,
 };
 use std::{
     fs, io,
@@ -213,14 +209,6 @@ const COMMAND_IDENTITIES: &[RunAs] = &[RunAs::Root];
 /// How often a helper family whose probe failed is probed again while the helper lives.
 const FAMILY_REPROBE_EVERY: Duration = Duration::from_secs(60);
 
-/// The Magisk host's own capture backend and observation source, so this host owns every
-/// `network.inspect` field family and the raw capture/injection primitive (S-NET-001, S-NET-005).
-type MagiskNetworkPort =
-    NativeNetworkPort<MagiskNetworkSource, MagiskCaptureBackend, RuntimeArtifactPort>;
-
-type MagiskNetworkSurface =
-    NativeNetworkExecutionSurface<RuntimeArtifactPort, ApkCapabilityPort, MagiskNetworkPort>;
-
 type MagiskVisualSurface = NativeVisualExecutionSurface<
     RuntimeArtifactPort,
     ApkCapabilityPort,
@@ -232,7 +220,7 @@ type MagiskAndroidSurface = NativeAndroidExecutionSurface<ApkCapabilityPort, Mag
 type MagiskExecutionSurface = CompositeExecutionSurface<
     MagiskFilesystemSurface,
     NativeCommandExecutionSurface<RuntimeArtifactPort, ApkCapabilityPort, MagiskCommandProcessPort>,
-    MagiskNetworkSurface,
+    UnavailableExecutionDelegate,
     MagiskVisualSurface,
     MagiskAndroidSurface,
 >;
@@ -429,15 +417,6 @@ impl MagiskHost {
             COMMAND_IDENTITIES,
             MagiskCommandProcessPort::new(command_root.clone()),
         ))
-        .with_network(NativeNetworkExecutionSurface::new(
-            artifacts.clone(),
-            capabilities.clone(),
-            NativeNetworkPort::new(
-                MagiskNetworkSource::new(helper_port.clone()),
-                MagiskCaptureBackend,
-                artifacts.clone(),
-            ),
-        ))
         .with_android(
             NativeAndroidExecutionSurface::new(capabilities.clone(), identity.frontend_package)
                 .with_primitives(MagiskAndroidPort::new(
@@ -453,7 +432,6 @@ impl MagiskHost {
                     command_root,
                     content,
                     helper_port.clone(),
-                    module_root.join("frontend.apk"),
                     ScreenProcess::new(
                         module_root.join("frontend.apk"),
                         "com.droidbridge.root.SecondScreenServer",
@@ -475,7 +453,6 @@ impl MagiskHost {
             capabilities,
             host_control,
         )
-        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()))
         .with_notification_events(notification_events);
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

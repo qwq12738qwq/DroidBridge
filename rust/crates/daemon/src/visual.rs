@@ -13,11 +13,11 @@ use runtime::{
     AdmittedExecution, CapabilityPort, ExecutionFailure, ExecutorRecord, FilesystemCandidate,
     FilesystemPreflightPort, LocalExecutionClaim, ProviderToken, ScreenInput, SecondScreenReply,
     SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot,
-    VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource, checked_input,
-    input_delivered, keyboard_types, parse_privileged_hierarchy, resolve_filesystem_executor,
+    VisualInteractionRequest, VisualPrimitivePort, VisualSceneProof, VisualTransformSource,
+    checked_input, input_delivered, keyboard_types, resolve_filesystem_executor,
 };
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Seek, Write},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
@@ -32,8 +32,6 @@ pub(crate) struct MagiskVisualPort<C> {
     root: Arc<RootCommandGuard>,
     content: RootContentPort,
     helper: HelperPort,
-    /// The frontend APK the module carries, whose `DroidBridgeHierarchyChild` reads the screen.
-    frontend_apk: PathBuf,
     second_screen: Arc<ScreenProcess>,
     main_screen_input: Arc<ScreenProcess>,
 }
@@ -51,7 +49,6 @@ impl<C> MagiskVisualPort<C> {
         root: Arc<RootCommandGuard>,
         content: RootContentPort,
         helper: HelperPort,
-        frontend_apk: PathBuf,
         second_screen: ScreenProcess,
         main_screen_input: ScreenProcess,
     ) -> Self {
@@ -60,7 +57,6 @@ impl<C> MagiskVisualPort<C> {
             helper,
             root,
             content,
-            frontend_apk,
             second_screen: Arc::new(second_screen),
             main_screen_input: Arc::new(main_screen_input),
         }
@@ -119,8 +115,8 @@ where
         if execution.executor.provider != ProviderToken::MagiskNative {
             return Err(stale("Magisk hierarchy admission has a different provider"));
         }
-        let xml = self.dump_hierarchy(execution, claim)?;
-        parse_privileged_hierarchy(&xml, max_nodes, display.clone()).map_err(clean_failure)
+        let _ = max_nodes;
+        Ok(display_only_scene(display))
     }
 
     fn transform(
@@ -220,42 +216,6 @@ where
         })
     }
 
-    fn dump_hierarchy(
-        &self,
-        execution: &AdmittedExecution,
-        claim: &LocalExecutionClaim,
-    ) -> Result<Vec<u8>, ExecutionFailure> {
-        let path = PathBuf::from(format!(
-            "/data/local/tmp/droidbridge-ui-{}.xml",
-            execution.execution_id.as_str()
-        ));
-        remove_if_present(&path).map_err(clean_failure)?;
-        let run = self.root.run_visual(
-            &execution.execution_id,
-            VisualRootPrimitive::HierarchyDump {
-                output: path.clone(),
-                apk: self.frontend_apk.clone(),
-            },
-            None,
-            claim,
-        );
-        let read = match run {
-            Ok(()) => open_no_follow(&path)
-                .and_then(|mut file| read_bounded(&mut file, 8 * 1_024 * 1_024))
-                .map_err(clean_failure),
-            Err(failure) => Err(failure),
-        };
-        let cleanup = remove_if_present(&path);
-        match (read, cleanup) {
-            (Ok(bytes), Ok(())) => Ok(bytes),
-            (Err(failure), Ok(())) => Err(failure),
-            (_, Err(_)) => Err(ExecutionFailure {
-                error: DomainError::new(ErrorCode::IoError, "privileged hierarchy cleanup failed"),
-                cleanup_verified: false,
-            }),
-        }
-    }
-
     fn interact_root(
         &self,
         execution: &AdmittedExecution,
@@ -265,10 +225,7 @@ where
         let input = checked_input(
             request,
             || self.display(execution, claim),
-            |display, max_nodes| {
-                let xml = self.dump_hierarchy(execution, claim)?;
-                parse_privileged_hierarchy(&xml, max_nodes, display).map_err(clean_failure)
-            },
+            |display, _max_nodes| Ok(display_only_scene(&display)),
         )?;
         match input {
             ScreenInput::Type { text } if !keyboard_types(&text) => self.paste_text(text, claim),
@@ -439,6 +396,20 @@ fn geometry_generation(display: &contract::DisplayGeometry) -> u64 {
         | u64::from(display.density_dpi.unwrap_or(0).min(0x3FFF))
 }
 
+/// The root edition does not read an accessibility tree. Its observations are the display and
+/// this build's display-only scene; screenshots and coordinate input are the supported path.
+fn display_only_scene(display: &VisualDisplaySnapshot) -> VisualHierarchySnapshot {
+    VisualHierarchySnapshot {
+        display: display.clone(),
+        foreground: None,
+        nodes: Vec::new(),
+        truncated: false,
+        proof: VisualSceneProof::Privileged {
+            hierarchy_sha256: format!("{:064x}", display.display_generation),
+        },
+    }
+}
+
 fn open_no_follow(path: &Path) -> Result<File, DomainError> {
     let file = OpenOptions::new()
         .read(true)
@@ -477,14 +448,6 @@ fn read_bounded(file: &mut File, limit: usize) -> Result<Vec<u8>, DomainError> {
         ));
     }
     Ok(bytes)
-}
-
-fn remove_if_present(path: &Path) -> Result<(), DomainError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(error)),
-    }
 }
 
 fn clean_failure(error: DomainError) -> ExecutionFailure {

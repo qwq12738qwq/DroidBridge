@@ -29,12 +29,11 @@ pub const MCP_DEBUG_PORT: u16 = 18765;
 /// The root edition listens on its own ports, so both editions can serve on one phone.
 pub const MCP_ROOT_STABLE_PORT: u16 = 8766;
 pub const MCP_ROOT_DEBUG_PORT: u16 = 18766;
-/// The R-TOOL-001 mother tools in their fixed `tools/list` order.
-pub const MCP_TOOL_NAMES: [&str; 8] = [
+/// The root edition's mother tools in their fixed `tools/list` order.
+pub const MCP_TOOL_NAMES: [&str; 7] = [
     "context",
     "filesystem",
     "command",
-    "network",
     "visual",
     "android",
     "automation",
@@ -95,32 +94,15 @@ const fn presentation(name: &str) -> ToolPresentation {
             false,
             true,
         ),
-        b"network" => (
-            "Network",
-            concat!(
-                "- Inspect networks, diagnose connections, capture or inject packets.\n",
-                "- Capture: select an interface, filter and limits; retain capture_id and task_id.\n",
-                "- Stop the capture, confirm Task completion, then read the retained capture."
-            ),
-            false,
-            true,
-            false,
-            true,
-        ),
         b"visual" => (
             "Screen",
             concat!(
-                "- Observe, view images or interact. observe already includes any available image.\n",
-                "- To read text or find a labelled control, observe with include_image=false. For what only a picture shows, include_nodes=false.\n",
-                "- Coordinates: current observation_id and native display pixels. One observation_id serves any number of coordinate inputs for 5 minutes, as long as the same app is in front and the same control is at that spot.\n",
-                "- When the user shares their screen with you live, you already see it: observe once with screen=\"main\", include_image=false and include_nodes=false, then send inputs with that observation_id. Take a screenshot only when the live picture is not clear enough.\n",
-                "- Text without node_ref and keys need the observation_id they follow. Copy it whole: a node_ref shows only its beginning.\n",
-                "- Text: focus the editor first. Verify the UI after interactions: with observe=true an interaction returns the new screen itself, so call observe only for a screenshot.\n",
+                "- Observe the screen as a screenshot and interact with coordinates. There is no accessibility tree: nodes, labels and read_list are not available in the root edition.\n",
+                "- Coordinates: current observation_id and native display pixels. One observation_id serves any number of coordinate inputs for 5 minutes while the same app is in front.\n",
+                "- Text: focus the editor first; root input types printable ASCII and pastes other text through the clipboard when available. Verify the UI after interactions: with observe=true an interaction returns a fresh screenshot observation.\n",
                 "- swipe scrolls; drag picks an item up and moves it. pinch zooms and rotate turns a map or picture with two fingers around x and y. A double tap is multi_tap with count=2.\n",
-                "- When you know the next few inputs, send them together with action sequence instead of one call each. Give observation_id once beside steps, and a step label to name a control by its text, even one that only appears after an earlier step.\n",
-                "- To reach a control further along a page, use a sequence step scroll_to with its label: it scrolls until the control is on the screen.\n",
-                "- To read a list, chat or article that goes on below or above the screen, use read_list: it scrolls by itself and returns the whole text in one call.\n",
-                "- To check only which app is in front, observe with include_image=false and include_nodes=false and read `foreground`.\n",
+                "- When you know the next few inputs, send them together with action sequence instead of one call each. Each step uses coordinates from the observation_id.\n",
+                "- To check only which app is in front, observe and read `foreground`.\n",
                 "- You work on a second screen while the user keeps using the phone: open the app with android launch, which returns its screen, then interact. ",
                 "To see what the user has on their own screen, observe with screen=\"main\"; leave it alone otherwise. `screen` in each result says which one it shows.\n",
                 "- When the user has to do something midway, call second_screen hand_over with then=resume and a message; `handoff` says when they are done.\n",
@@ -228,15 +210,6 @@ fn tool_examples(name: &str, run_as: &str) -> Result<Value, DomainError> {
                 }
             }
         ]),
-        "network" => json!([
-            {
-                "action": "inspect",
-                "input": {
-                    "scope": "interfaces",
-                    "max_entries": 20
-                }
-            }
-        ]),
         "visual" => json!([
             {
                 "action": "observe",
@@ -282,8 +255,18 @@ fn tool_examples(name: &str, run_as: &str) -> Result<Value, DomainError> {
                 "input": {
                     "observation_id": "11111111-1111-4111-8111-111111111111",
                     "steps": [
-                        {"operation": "scroll_to", "label": "About phone"},
-                        {"operation": "tap", "label": "About phone"}
+                        {
+                            "operation": "tap",
+                            "target": "coordinate",
+                            "observation_id": "11111111-1111-4111-8111-111111111111",
+                            "x": 320,
+                            "y": 900
+                        },
+                        {
+                            "operation": "key",
+                            "key": "back",
+                            "observation_id": "11111111-1111-4111-8111-111111111111"
+                        }
                     ]
                 }
             }

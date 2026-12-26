@@ -62,13 +62,9 @@ jobs:
             --target x86_64-linux-android
           command -v cargo-ndk || cargo +1.98.0 install --locked cargo-ndk --version 4.1.2
 
-      - name: Build libpcap for Android
-        run: pwsh -NoProfile -File tools/build-libpcap.ps1
-
-      - name: Build App APKs and debug Magisk module
+      - name: Build Root APK and debug Magisk module
         run: >
           ./gradlew
-          :standalone:assembleDebug
           :root-frontend:assembleDebugMagiskModule
           --console=plain
           --no-daemon
@@ -78,7 +74,6 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
 
-          cp standalone/build/outputs/apk/debug/*.apk release-assets/
           cp root-frontend/build/outputs/apk/debug/*.apk release-assets/
           cp root-frontend/build/outputs/magisk/*.zip release-assets/
 

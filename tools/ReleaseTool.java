@@ -68,7 +68,7 @@ public final class ReleaseTool {
     private static final Path CONFIG = Path.of("release-config.properties");
     private static final Path TEST_PUBLIC_KEY = Path.of("tools/fixtures/release/manifest-test-public-key.der");
 
-    private static final Pattern SEMVER = Pattern.compile("(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})");
+    private static final Pattern SEMVER = Pattern.compile("(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})(?:-[A-Za-z0-9.-]+)?");
     private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern HEX40 = Pattern.compile("[0-9a-f]{40}");
     private static final Pattern REPO_PART = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,99}");

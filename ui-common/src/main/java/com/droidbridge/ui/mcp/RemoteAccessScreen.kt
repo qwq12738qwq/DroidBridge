@@ -900,7 +900,7 @@ fun RemoteAccessRoute(
 private const val CONNECTOR_NAME = "DroidBridge"
 
 /** A section of the public README. The anchor comes from its heading, so they change together. */
-private const val COMMON_ERRORS = "https://github.com/zephyr7030/DroidBridge#common-errors"
+private const val COMMON_ERRORS = "https://github.com/qwq12738qwq/DroidBridge#common-errors"
 
 /** One value an agent needs, copied rather than typed. */
 private data class AgentValue(@StringRes val label: Int, val value: String)

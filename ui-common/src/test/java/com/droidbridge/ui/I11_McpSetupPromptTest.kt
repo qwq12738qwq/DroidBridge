@@ -20,7 +20,7 @@ class I11_McpSetupPromptTest {
             .parse(File("src/main/res/$directory/strings.xml"))
             .getElementsByTagName("string")
         val raw = (0 until strings.length).map { strings.item(it) as Element }
-            .single { it.getAttribute("name") == "mcp_setup_prompt_template" }
+            .single { it.getAttribute("name") == "mcp_setup_prompt_template_root" }
             .textContent
         return raw.replace("\\n", "\n").replace("\\'", "'").replace("\\\"", "\"")
     }
@@ -32,9 +32,12 @@ class I11_McpSetupPromptTest {
             assertNotNull(directory, prompt)
             prompt!!
             assertTrue(directory, prompt.contains("http://127.0.0.1:18766/mcp"))
-            assertTrue(directory, prompt.contains("adb forward tcp:18766 tcp:18766"))
+            assertTrue(directory, prompt.contains("Port: 18766") || prompt.contains("端口：18766") ||
+                prompt.contains("ポート：18766"))
             assertTrue(directory, prompt.contains("Authorization: Bearer tok-123"))
             assertTrue(directory, prompt.contains("droidbridge"))
+            assertTrue(directory, prompt.contains("network"))
+            assertFalse(directory, prompt.contains("adb"))
             assertTrue(directory, prompt.contains("""{"action": "status", "input": {}}"""))
             assertFalse(directory, prompt.contains("%"))
         }

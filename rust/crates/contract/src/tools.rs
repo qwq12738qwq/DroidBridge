@@ -2643,11 +2643,10 @@ pub enum AutomationCall {
     #[serde(rename = "run")]
     Run(AutomationRunInput),
 }
-pub const ROOT_TOOL_ORDER: [MotherTool; 8] = [
+pub const ROOT_TOOL_ORDER: [MotherTool; 7] = [
     MotherTool::Context,
     MotherTool::Filesystem,
     MotherTool::Command,
-    MotherTool::Network,
     MotherTool::Visual,
     MotherTool::Android,
     MotherTool::Automation,
@@ -2661,7 +2660,7 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 35] = [
+pub const ACTION_SPECS: [ActionSpec; 31] = [
     ActionSpec {
         tool: "context",
         action: "status",
@@ -2719,30 +2718,6 @@ pub const ACTION_SPECS: [ActionSpec; 35] = [
     ActionSpec {
         tool: "command",
         action: "run",
-        automation_compatible: true,
-        capability_requirement: "dynamic",
-    },
-    ActionSpec {
-        tool: "network",
-        action: "inspect",
-        automation_compatible: false,
-        capability_requirement: "network.inspect",
-    },
-    ActionSpec {
-        tool: "network",
-        action: "capture",
-        automation_compatible: false,
-        capability_requirement: "network.capture",
-    },
-    ActionSpec {
-        tool: "network",
-        action: "packet",
-        automation_compatible: false,
-        capability_requirement: "dynamic",
-    },
-    ActionSpec {
-        tool: "network",
-        action: "diagnose",
         automation_compatible: true,
         capability_requirement: "dynamic",
     },

@@ -27,25 +27,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "app_native"
-version = "0.9.6-qwq1.0"
-dependencies = [
- "base64 0.23.1",
- "chrono",
- "contract",
- "domain",
- "jni",
- "libc",
- "persistence",
- "runtime",
- "rustix",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -287,6 +268,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "17304d06addb3283cdc4bd528e42dd95e73c8ee2d6492ffce415e93660885449"
 dependencies = [
  "arrayvec",
+]
+
+[[package]]
+name = "exec_guard"
+version = "0.9.6-qwq1.0"
+dependencies = [
+ "libc",
+ "persistence",
+ "serde",
 ]
 
 [[package]]

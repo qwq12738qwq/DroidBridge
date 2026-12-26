@@ -121,11 +121,10 @@ async fn catalog(core: &TestCore, request_id: u64, input: Value, admission_open:
     .unwrap()
 }
 
-const ROOT_TOOLS: [&str; 8] = [
+const ROOT_TOOLS: [&str; 7] = [
     "context",
     "filesystem",
     "command",
-    "network",
     "visual",
     "android",
     "automation",
@@ -194,7 +193,6 @@ async fn i10_g03_tool_catalog_is_a_static_table_independent_of_grants() {
         json!([
             "context",
             "command",
-            "network",
             "visual",
             "android",
             "automation",

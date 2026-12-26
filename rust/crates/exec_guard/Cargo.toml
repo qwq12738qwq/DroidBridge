@@ -1,0 +1,15 @@
+[package]
+name = "exec_guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "droidbridge_exec_guard"
+path = "src/main.rs"
+
+[dependencies]
+persistence = { path = "../persistence" }
+libc.workspace = true
+serde.workspace = true

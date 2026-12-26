@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zephyr7030/DroidBridge/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/zephyr7030/DroidBridge?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC"></a>
-  <a href="https://github.com/zephyr7030/DroidBridge/releases"><img alt="下载量" src="https://img.shields.io/github/downloads/zephyr7030/DroidBridge/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F"></a>
+  <a href="https://github.com/qwq12738qwq/DroidBridge/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/qwq12738qwq/DroidBridge?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC"></a>
+  <a href="https://github.com/qwq12738qwq/DroidBridge/releases"><img alt="下载量" src="https://img.shields.io/github/downloads/qwq12738qwq/DroidBridge/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F"></a>
   <img alt="Android 13–17" src="https://img.shields.io/badge/Android-13%E2%80%9317-3DDC84">
   <a href="LICENSE"><img alt="许可证 Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://t.me/anDroidBridge"><img alt="Telegram 群组" src="https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?logo=telegram&logoColor=white"></a>
@@ -58,8 +58,7 @@
 
 | | 适合谁 | 下载 |
 |---|---|---|
-| **卓爱桥** | 没有 Root 的手机。装上 [Shizuku](https://shizuku.rikka.app/) 后可以使用副屏和 Shell 命令 | [最新版本](https://github.com/zephyr7030/DroidBridge/releases/latest)里的 `arm64-v8a.apk`；模拟器和 ChromeOS 用 `x86_64.apk` |
-| **Root 版** | 已用 Magisk、KernelSU 或 APatch 取得 Root 的 arm64 手机。后台独立运行，开机自启 | 最新的 [`magisk-v` 版本](https://github.com/zephyr7030/DroidBridge/releases?q=magisk-v&expanded=true)里的 `droidbridge-magisk-<版本>.zip` |
+| **Root 版** | 已用 Magisk、KernelSU 或 APatch 取得 Root 的 arm64 手机。后台独立运行，开机自启 | 最新的 [`magisk-v` 版本](https://github.com/qwq12738qwq/DroidBridge/releases?q=magisk-v&expanded=true)里的 `droidbridge-magisk-<版本>.zip` |
 
 - **卓爱桥：** 安装 APK 后打开。以后在 App 的 **更新** 页升级。
 - **Root 版：** 在 Root 管理器里安装 ZIP，重启，再打开随模块装好的 **DroidBridge Root**。以后由 Root 管理器提示更新；从 0.8.5 起，更新无需重启。

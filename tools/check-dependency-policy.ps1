@@ -9,8 +9,7 @@ $versions = Get-Content 'gradle/libs.versions.toml' -Raw
 foreach($pair in @(
     @('agp','9.4.0'), @('kotlin','2.4.10'), @('composeBom','2026.08.00'),
     @('activityCompose','1.13.0'), @('lifecycle','2.11.0'), @('core','1.19.0'),
-    @('datastore','1.2.1'), @('coroutines','1.11.0'), @('serialization','1.11.0'),
-    @('shizuku','13.1.5')
+    @('datastore','1.2.1'), @('coroutines','1.11.0'), @('serialization','1.11.0')
 )) {
     $pattern = '(?m)^\s*{0}\s*=\s*"{1}"' -f [regex]::Escape($pair[0]), [regex]::Escape($pair[1])
     Require ($versions -match $pattern) "$($pair[0])=$($pair[1]) required"
@@ -42,11 +41,11 @@ foreach($line in $expectedCargo){ RequireText $cargo $line $line }
 Require (-not ($cargo -match '(?m)^\s*[^#\r\n]+\s*=\s*["''][^"'']*[\*^~][^"'']*["'']')) 'dynamic/non-exact Cargo version detected'
 
 # Gradle lock/verification becomes mandatory when I0R reaches handoff.
-foreach($lock in @('buildscript-gradle.lockfile','settings-gradle.lockfile','standalone/gradle.lockfile','ui-common/gradle.lockfile','root-frontend/gradle.lockfile','gradle/verification-metadata.xml')) {
+foreach($lock in @('buildscript-gradle.lockfile','settings-gradle.lockfile','ui-common/gradle.lockfile','root-frontend/gradle.lockfile','gradle/verification-metadata.xml')) {
     Require (Test-Path $lock) "required dependency lock/verification file missing: $lock"
 }
 $selectedPre = New-Object System.Collections.Generic.List[string]
-foreach($lock in @('buildscript-gradle.lockfile','settings-gradle.lockfile','standalone/gradle.lockfile','ui-common/gradle.lockfile','root-frontend/gradle.lockfile')) {
+foreach($lock in @('buildscript-gradle.lockfile','settings-gradle.lockfile','ui-common/gradle.lockfile','root-frontend/gradle.lockfile')) {
     foreach($line in Get-Content $lock) {
         if($line -match '^([^=]+)=') {
             $coord=$Matches[1]

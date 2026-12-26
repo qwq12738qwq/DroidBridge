@@ -220,9 +220,6 @@ impl Daemon {
         }
         slot.refreshed_at = now;
         self.connections.update_dns(read_android_dns_servers());
-        if let Ok(interface) = crate::network::default_interface() {
-            self.connections.default_network(interface);
-        }
         let observed = observe_module(&self.module_root, &self.identity);
         let module_ready = observed
             .as_ref()

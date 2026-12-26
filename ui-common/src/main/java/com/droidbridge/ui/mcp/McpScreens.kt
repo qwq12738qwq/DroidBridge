@@ -183,8 +183,8 @@ fun McpRoute(
     var pendingEndpoint by remember { mutableStateOf("") }
     val copiedText = stringResource(R.string.snackbar_token_copied)
     val promptCopiedText = stringResource(R.string.snackbar_setup_prompt_copied)
-    val loopbackPromptTemplate = stringResource(R.string.mcp_setup_prompt_template)
-    val directPromptTemplate = stringResource(R.string.mcp_setup_prompt_template_direct)
+    val loopbackPromptTemplate = stringResource(R.string.mcp_setup_prompt_template_root)
+    val directPromptTemplate = stringResource(R.string.mcp_setup_prompt_template_root_direct)
     // Denial still commits enable; the warning row then explains the limited visibility.
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         viewModel.notificationsDecided()

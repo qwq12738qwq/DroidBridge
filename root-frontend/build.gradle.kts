@@ -233,7 +233,7 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
         commandLine(
             listOf(
                 "cargo", "ndk", "-t", "arm64-v8a", "--platform", "33", "build", "--locked", "--release",
-                "-p", "daemon", "-p", "supervisor", "-p", "app_native", "--bins",
+                "-p", "daemon", "-p", "supervisor", "-p", "exec_guard", "--bins",
             ) + features,
         )
         environment("ANDROID_NDK_HOME", ndkPath)

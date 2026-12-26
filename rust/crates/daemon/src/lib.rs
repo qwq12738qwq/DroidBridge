@@ -287,8 +287,6 @@ impl HelperRegistry {
     }
 }
 
-pub mod network;
-
 #[cfg(unix)]
 pub mod unix_transport;
 
