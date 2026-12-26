@@ -1,36 +1,20 @@
-name: Fork Release
+name: Fork Release Assets
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag to create or update, e.g. v0.9.3-fork.1'
-        required: true
-        type: string
-      prerelease:
-        description: 'Mark as prerelease and do not set Latest'
-        required: false
-        type: boolean
-        default: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: fork-release-${{ github.ref }}
+  group: fork-release-assets-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and publish fork packages
+  build-assets:
+    name: Build fork release assets
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-      PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && (inputs.prerelease && 'true' || 'false') || 'true' }}
 
     steps:
       - uses: actions/checkout@v7
@@ -104,29 +88,11 @@ jobs:
           )
 
           ls -lh release-assets
-          test "$(find release-assets -maxdepth 1 -type f | wc -l)" -ge 4
 
-      - name: Create or update GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes ""
-          else
-            prerelease_args=()
-            if [ "$PRERELEASE" = "true" ]; then
-              prerelease_args+=(--prerelease --latest=false)
-            fi
-
-            gh release create "$TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --notes "" \
-              "${prerelease_args[@]}" \
-              release-assets/*
-          fi
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidbridge-fork-release-assets
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 30
