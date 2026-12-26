@@ -1,6 +1,6 @@
 <h1 align="center">DroidBridge</h1>
 
-> **Fork notice:** This project is based on [DroidBridge](https://github.com/zephyr7030/DroidBridge). The upstream original code remains under Apache License 2.0; see [LICENSE-UPSTREAM](LICENSE-UPSTREAM). The additions and modifications made by this fork are published under LicenseRef-Apache-2.0-NC (No-Claude); see [LICENSE](LICENSE).
+> **Fork notice:** This fork uses the Apache-2.0-NC / NO CLAUDE license text (`SPDX-License-Identifier: LicenseRef-Apache-2.0-NC`) from [ThomsenDrake/Apache-2.0-NC](https://github.com/ThomsenDrake/Apache-2.0-NC); see [LICENSE](LICENSE). The upstream DroidBridge Apache License 2.0 text remains in [LICENSE-UPSTREAM](LICENSE-UPSTREAM). This is not an Apache Software Foundation license.
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
