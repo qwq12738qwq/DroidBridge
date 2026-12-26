@@ -1,8 +1,10 @@
 package com.droidbridge.ui
 
 import com.droidbridge.ui.product.mcp.McpSetupPrompt
+import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -59,5 +61,36 @@ class I11_McpSetupPromptTest {
         assertNull(McpSetupPrompt.compose(template, "http://127.0.0.1/mcp", "tok"))
         assertNull(McpSetupPrompt.compose(template, "not a uri", "tok"))
         assertNull(McpSetupPrompt.compose(template, "http://127.0.0.1:8766/mcp", ""))
+    }
+
+    @Test
+    fun loopback_detection_separates_adb_and_direct_lan_prompts() {
+        assertTrue(McpSetupPrompt.isLoopbackEndpoint("http://127.0.0.1:8765/mcp"))
+        assertTrue(McpSetupPrompt.isLoopbackEndpoint("http://localhost:8766/mcp"))
+        assertFalse(McpSetupPrompt.isLoopbackEndpoint("http://192.168.1.10:8765/mcp"))
+
+        val directTemplate = "URL: %1\$s\nPORT: %2\$s\nTOKEN: %3\$s"
+        val prompt = McpSetupPrompt.compose(
+            directTemplate,
+            "http://192.168.1.10:8765/mcp",
+            "tok-123",
+        )
+        assertNotNull(prompt)
+        assertTrue(prompt!!.contains("http://192.168.1.10:8765/mcp"))
+        assertTrue(prompt.contains("tok-123"))
+    }
+
+    @Test
+    fun non_loopback_mcp_settings_reply_parses_as_direct_endpoint() {
+        val reply = """
+            {"schema_version":1,"enabled":true,"listener":"running",
+             "endpoint":"http://192.168.1.10:8765/mcp","protocol_version":"2026-07-28"}
+        """.trimIndent()
+
+        val settings = McpSettingsReplies.settings(reply)
+
+        assertNotNull(settings)
+        assertEquals("http://192.168.1.10:8765/mcp", settings!!.endpoint)
+        assertFalse(McpSetupPrompt.isLoopbackEndpoint(settings.endpoint))
     }
 }

@@ -16,12 +16,14 @@ import android.os.PersistableBundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -122,6 +124,9 @@ class McpViewModel(private val client: RuntimeConnection) : ViewModel() {
 
     fun setEnabled(enabled: Boolean) = mutate { client.setMcpEnabled(enabled) }
 
+    fun saveEndpoint(endpoint: String, acknowledged: Boolean) =
+        mutate { client.configureMcpEndpoint(endpoint, acknowledged) }
+
     /** A notification decision changes a grant the Runtime reports, so it is read again. */
     fun notificationsDecided() = client.recheck()
 
@@ -173,9 +178,14 @@ fun McpRoute(
     val scope = rememberCoroutineScope()
     val snackbars = remember { SnackbarHostState() }
     var confirmRotate by remember { mutableStateOf(false) }
+    var editEndpoint by remember { mutableStateOf(false) }
+    var endpointDraft by remember { mutableStateOf("") }
+    var confirmOpenEndpoint by remember { mutableStateOf(false) }
+    var pendingEndpoint by remember { mutableStateOf("") }
     val copiedText = stringResource(R.string.snackbar_token_copied)
     val promptCopiedText = stringResource(R.string.snackbar_setup_prompt_copied)
-    val promptTemplate = stringResource(R.string.mcp_setup_prompt_template)
+    val loopbackPromptTemplate = stringResource(R.string.mcp_setup_prompt_template)
+    val directPromptTemplate = stringResource(R.string.mcp_setup_prompt_template_direct)
     // Denial still commits enable; the warning row then explains the limited visibility.
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         viewModel.notificationsDecided()
@@ -199,6 +209,13 @@ fun McpRoute(
         },
     ) { padding ->
         val settings = state.settings
+        val promptTemplate = if (
+            settings?.let { McpSetupPrompt.isLoopbackEndpoint(it.endpoint) } != false
+        ) {
+            loopbackPromptTemplate
+        } else {
+            directPromptTemplate
+        }
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
             val failed = state.failed || state.unread
             if (failed || settings == null) {
@@ -270,6 +287,16 @@ fun McpRoute(
                         headlineContent = { Text(stringResource(R.string.mcp_endpoint)) },
                         leadingContent = { RowIcon(R.drawable.ic_link) },
                         supportingContent = { Text(settings.endpoint) },
+                        trailingContent = {
+                            TextButton(
+                                onClick = {
+                                    endpointDraft = settings.endpoint
+                                    editEndpoint = true
+                                },
+                                enabled = !state.loading,
+                                modifier = Modifier.testTag("mcp:edit_endpoint"),
+                            ) { Text(stringResource(R.string.action_edit)) }
+                        },
                         modifier = Modifier.testTag("mcp:endpoint"),
                     )
                     GroupItem(
@@ -353,6 +380,63 @@ fun McpRoute(
             },
             dismissButton = {
                 TextButton(onClick = { confirmRotate = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+    if (editEndpoint) {
+        AlertDialog(
+            onDismissRequest = { editEndpoint = false },
+            title = { Text(stringResource(R.string.mcp_endpoint_edit_title)) },
+            text = {
+                OutlinedTextField(
+                    value = endpointDraft,
+                    onValueChange = { endpointDraft = it },
+                    label = { Text(stringResource(R.string.mcp_endpoint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("mcp:endpoint_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val endpoint = endpointDraft.trim()
+                        val host = runCatching { java.net.URI(endpoint).host }.getOrNull().orEmpty()
+                        val isLoopback = host.isBlank() ||
+                            host == "127.0.0.1" ||
+                            host.equals("localhost", ignoreCase = true)
+                        if (isLoopback) {
+                            viewModel.saveEndpoint(endpoint, false)
+                            editEndpoint = false
+                        } else {
+                            pendingEndpoint = endpoint
+                            editEndpoint = false
+                            confirmOpenEndpoint = true
+                        }
+                    },
+                    modifier = Modifier.testTag("mcp:endpoint_save"),
+                ) { Text(stringResource(R.string.action_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editEndpoint = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+    if (confirmOpenEndpoint) {
+        AlertDialog(
+            onDismissRequest = { confirmOpenEndpoint = false },
+            title = { Text(stringResource(R.string.mcp_endpoint_open_confirm_title)) },
+            text = { Text(stringResource(R.string.mcp_endpoint_open_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveEndpoint(pendingEndpoint.trim(), true)
+                        confirmOpenEndpoint = false
+                    },
+                    modifier = Modifier.testTag("mcp:endpoint_open_confirm"),
+                ) { Text(stringResource(R.string.action_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmOpenEndpoint = false }) { Text(stringResource(R.string.action_cancel)) }
             },
         )
     }

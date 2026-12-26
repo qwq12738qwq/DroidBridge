@@ -1,0 +1,147 @@
+name: Fork Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create or update, e.g. v0.9.3-fork.1'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease and do not set Latest'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish fork packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && (inputs.prerelease && 'true' || 'false') || 'true' }}
+
+    steps:
+      - uses: actions/checkout@3d3c22e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: go/tsnet-helper/go.sum
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-ndk
+          key: fork-release-cargo-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Install pinned Android/Rust build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flex bison file
+
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-33" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "platforms;android-37.0" \
+            "build-tools;36.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.31.6" >/dev/null
+
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+          rustup toolchain install 1.98.0 --profile minimal \
+            --target aarch64-linux-android \
+            --target x86_64-linux-android
+          command -v cargo-ndk || cargo +1.98.0 install --locked cargo-ndk --version 4.1.2
+
+      - name: Build libpcap for Android
+        run: pwsh -NoProfile -File tools/build-libpcap.ps1
+
+      - name: Build App APKs and debug Magisk module
+        run: >
+          ./gradlew
+          :standalone:assembleDebug
+          :root-frontend:assembleDebugMagiskModule
+          --console=plain
+          --no-daemon
+
+      - name: Collect release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+
+          cp standalone/build/outputs/apk/debug/*.apk release-assets/
+          cp root-frontend/build/outputs/apk/debug/*.apk release-assets/
+          cp root-frontend/build/outputs/magisk/*.zip release-assets/
+
+          (
+            cd release-assets
+            sha256sum * > SHA256SUMS.txt
+          )
+
+          ls -lh release-assets
+          test "$(find release-assets -maxdepth 1 -type f | wc -l)" -ge 4
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          notes_file="release-notes.md"
+          cat > "$notes_file" <<EOF
+          DroidBridge fork build $TAG
+
+          Built from $GITHUB_SHA on GitHub Actions.
+
+          Assets:
+          - standalone ARM64-v8a and x86_64 debug APKs
+          - root-frontend debug APK; it is also bundled inside the Magisk module
+          - debug Magisk module ZIP, module id droidbridge_debug
+          - SHA256SUMS.txt
+
+          This is a fork-specific, self-built debug package set. It is not the upstream signed update channel; this workflow does not publish release.json signatures or magisk/update.json.
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            prerelease_args=()
+            if [ "$PRERELEASE" = "true" ]; then
+              prerelease_args+=(--prerelease --latest=false)
+            fi
+
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "DroidBridge fork $TAG" \
+              --notes-file "$notes_file" \
+              "${prerelease_args[@]}" \
+              release-assets/*
+          fi

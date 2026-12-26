@@ -521,6 +521,7 @@ pub struct McpFacade<H> {
     product_version: String,
     tools: Value,
     activity: Option<Arc<ActivityLog>>,
+    local_open: bool,
 }
 
 impl<H: McpHost> McpFacade<H> {
@@ -538,6 +539,7 @@ impl<H: McpHost> McpFacade<H> {
             product_version,
             tools: tool_definitions()?,
             activity: None,
+            local_open: false,
         })
     }
 
@@ -545,6 +547,13 @@ impl<H: McpHost> McpFacade<H> {
     #[must_use]
     pub fn with_activity(mut self, activity: Arc<ActivityLog>) -> Self {
         self.activity = Some(activity);
+        self
+    }
+
+    /// Explicitly allows non-loopback literal IP Host/Origin values for a user-opened local
+    /// listener. Remote OAuth requests are still routed before the local static-token path.
+    pub fn with_local_open(mut self, local_open: bool) -> Self {
+        self.local_open = local_open;
         self
     }
 
@@ -556,7 +565,9 @@ impl<H: McpHost> McpFacade<H> {
                 body: None,
             };
         }
-        if !host_is_loopback(&request) || !origin_is_loopback(&request) {
+        if !host_is_allowed(&request, self.local_open)
+            || !origin_is_allowed(&request, self.local_open)
+        {
             return McpResponse {
                 status: 403,
                 body: None,
@@ -1974,32 +1985,49 @@ fn single_header<'a>(request: &'a McpRequest, name: &str) -> Option<&'a str> {
     }
 }
 
-/// The Host must name loopback, which defeats DNS rebinding. Its port is whatever the client
-/// dialled, which differs from the listening port behind `adb forward tcp:<other> tcp:<port>`.
-fn host_is_loopback(request: &McpRequest) -> bool {
-    let Some(host) = single_header(request, "host") else {
-        return false;
-    };
-    let name = match host.rsplit_once(':') {
-        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
-        Some(_) => return false,
-        None => host,
-    };
-    name.eq_ignore_ascii_case("127.0.0.1") || name.eq_ignore_ascii_case("localhost")
+fn host_name(request: &McpRequest) -> Option<&str> {
+    let host = single_header(request, "host")?;
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(name)
+        }
+        Some(_) => None,
+        None => Some(host),
+    }
 }
 
-fn origin_is_loopback(request: &McpRequest) -> bool {
+fn host_is_loopback(request: &McpRequest) -> bool {
+    host_name(request).is_some_and(|name| {
+        name.eq_ignore_ascii_case("127.0.0.1") || name.eq_ignore_ascii_case("localhost")
+    })
+}
+
+fn host_is_ipv4_literal(request: &McpRequest) -> bool {
+    host_name(request).is_some_and(|name| name.parse::<std::net::Ipv4Addr>().is_ok())
+}
+
+fn host_is_allowed(request: &McpRequest, local_open: bool) -> bool {
+    host_is_loopback(request) || (local_open && host_is_ipv4_literal(request))
+}
+
+fn origin_is_allowed(request: &McpRequest, local_open: bool) -> bool {
     match header_values(request, "origin").as_slice() {
         [] => true,
-        [origin] => origin
-            .split_once("://")
-            .and_then(|(_, authority)| {
-                let host = authority.split(':').next()?;
-                (!authority.contains('/')).then_some(host)
-            })
-            .is_some_and(|host| {
-                host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
-            }),
+        [origin] => {
+            let Some((_, authority)) = origin.split_once("://") else {
+                return false;
+            };
+            if authority.contains('/') {
+                return false;
+            }
+            let Some(host) = authority.split(':').next() else {
+                return false;
+            };
+            if host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost") {
+                return true;
+            }
+            local_open && host.parse::<std::net::Ipv4Addr>().is_ok()
+        }
         _ => false,
     }
 }

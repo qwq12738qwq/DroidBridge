@@ -15,7 +15,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     convert::Infallible,
-    net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener},
+    net::{SocketAddr, TcpListener as StdTcpListener},
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -51,14 +51,13 @@ pub struct McpListener {
 }
 
 impl McpListener {
-    /// Binds the IPv4 loopback endpoint and returns only once it accepts connections.
+    /// Binds the requested IPv4 endpoint and returns only once it accepts connections.
     pub fn start<H: McpHost + 'static>(
-        port: u16,
+        addr: SocketAddr,
         token: Option<String>,
         facade: McpFacade<H>,
     ) -> Result<Self, DomainError> {
-        let listener = StdTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-            .map_err(|_| listener_failed())?;
+        let listener = StdTcpListener::bind(addr).map_err(|_| listener_failed())?;
         Self::serve(listener, token, facade)
     }
 
@@ -397,7 +396,7 @@ fn empty(status: StatusCode) -> Response<Full<Bytes>> {
 }
 
 fn listener_failed() -> DomainError {
-    DomainError::new(ErrorCode::IoError, "MCP loopback listener failed")
+    DomainError::new(ErrorCode::IoError, "MCP listener failed")
 }
 
 #[cfg(test)]
@@ -571,6 +570,26 @@ mod tests {
 
         served.stop();
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    #[test]
+    fn open_local_policy_allows_lan_ip_host_but_not_public_domain() {
+        let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let facade = McpFacade::new(CannedHost, "0.1.0".to_owned())
+            .unwrap()
+            .with_local_open(true);
+        let served = McpListener::serve(listener, Some(TOKEN.to_owned()), facade).unwrap();
+
+        let lan = exchange_around(port, &format!("192.168.1.10:{port}"), TOKEN, || {});
+        assert!(lan.starts_with("HTTP/1.1 200 OK\r\n"), "{lan}");
+
+        let public = exchange_around(port, "pad.example.xyz", TOKEN, || {});
+        assert!(
+            public.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "{public}"
+        );
+        served.stop();
     }
 
     struct NoCommit;

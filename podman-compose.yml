@@ -1,0 +1,58 @@
+# Podman-only ephemeral build/test environment for DroidBridge.
+#
+# The source tree is mounted with Podman's ":O" overlay option: the host tree is
+# the read-only lower directory, while container writes go to Podman-managed
+# ephemeral upper storage and are not written back to the project. Tool/cache
+# state lives only in Podman named volumes.
+#
+# Run the default verification command:
+#   podman-compose run --rm droidbridge-build
+#
+# Override with another build command:
+#   podman-compose run --rm droidbridge-build ./gradlew :standalone:assembleDebug
+#   podman-compose run --rm droidbridge-build cargo test --locked --workspace
+#
+# Remove persistent cache volumes too:
+#   podman-compose down -v
+
+services:
+  droidbridge-build:
+    build:
+      context: ./container
+      dockerfile: Containerfile
+    image: droidbridge-build:podman
+    working_dir: /workspace
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - |
+        set -euo pipefail
+
+        echo "== toolchain =="
+        rustc --version
+        cargo --version
+        java -version
+        go version
+        echo "ANDROID_HOME=$${ANDROID_HOME}"
+
+        # This writes into the ephemeral :O upper directory, not the host tree.
+        echo "sdk.dir=$${ANDROID_HOME}" > local.properties
+
+        echo "== Rust runtime tests =="
+        (cd rust && cargo test --locked -p runtime --lib)
+
+        echo "== Kotlin/Gradle unit tests =="
+        ./gradlew :ui-common:testDebugUnitTest --console=plain --no-daemon
+    volumes:
+      - ./:/workspace:O
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - gradle-home:/root/.gradle
+      - go-mod:/root/go/pkg/mod
+    environment:
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2
+
+volumes:
+  cargo-registry:
+  cargo-git:
+  gradle-home:
+  go-mod:
